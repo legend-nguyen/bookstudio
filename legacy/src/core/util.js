@@ -1,0 +1,11 @@
+export const PX = 1024, PY = 640;
+export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+export const lerp = (a, b, t) => a + (b - a) * t;
+export const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+export const uid = (p = 'e') => p + Math.random().toString(36).slice(2, 9);
+export const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d')]; };
+export const seeded = s => () => (s = (s * 16807) % 2147483647, (s - 1) / 2147483646);
+export const rrect = (c, x, y, w, h, r) => { w = Math.max(0, w); h = Math.max(0, h); c.beginPath(); c.roundRect(x, y, w, h, Math.max(0, Math.min(r || 0, w / 2, h / 2))); };
+export const deepClone = o => JSON.parse(JSON.stringify(o));
+export const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+export const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
