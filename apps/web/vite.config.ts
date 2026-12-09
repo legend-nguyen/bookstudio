@@ -3,9 +3,9 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
-  // relative base so `dist/` also works from a sub-folder (same as legacy)
-  base: './',
-  server: { port: 5173, strictPort: true },
+  // absolute: /s/<token> share links are served by the same index.html (the app needs same-origin /api anyway)
+  base: '/',
+  server: { port: 5173, proxy: { '/api': 'http://127.0.0.1:3000' } }, // same origin: cookies + untainted canvas images
   preview: { port: 4173 },
   build: {
     target: 'es2022',

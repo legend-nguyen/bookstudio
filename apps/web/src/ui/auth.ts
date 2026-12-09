@@ -1,0 +1,116 @@
+// Who is signed in and which DocStore the engine uses: guest = IndexedDbDocStore, user = CloudDocStore(bookId).
+import { parseDoc, type DocStore } from '@bs/shared';
+import { create } from 'zustand';
+import { getTheme } from '../themes';
+import { ApiError, api } from '../store/api';
+import { CloudDocStore, clearGuest, guestExport, wipeUserCache, type ConflictChoice } from '../store/CloudDocStore';
+import { IndexedDbDocStore } from '../store/IndexedDbDocStore';
+import { SharedDocStore } from '../store/SharedDocStore';
+
+export interface User { id: string; email: string; name: string | null; avatarUrl: string | null }
+export interface BookMeta { id: string; title: string; themeKey: string; version: number; updatedAt: string; shared: boolean }
+
+interface AccountState {
+  user: User | null;
+  /** null until /api/me has answered (and after logout, until the reload). */
+  store: DocStore | null;
+  bookId: string | null;
+  panel: 'shelf' | 'history' | null;
+  /** Set while the 409 dialog is open: call with the user's choice. */
+  conflict: ((c: ConflictChoice) => void) | null;
+  /** This device has a guest book that can still be uploaded. */
+  hasGuest: boolean;
+  /** Ask once per user whether to upload it. */
+  guestOffer: boolean;
+  /** Book whose "Chia sẻ" dialog is open ('' = guest: the sign-in prompt). */
+  sharing: string | null;
+  /** Share-link viewer: why the book could not be shown. */
+  sharedError: string | null;
+}
+export const useAccount = create<AccountState>(() => ({ user: null, store: null, bookId: null, panel: null, conflict: null, hasGuest: false, guestOffer: false, sharing: null, sharedError: null }));
+
+const LAST = (u: User) => `bs:lastBook:${u.id}`, ASKED = (u: User) => `bs:guestAsked:${u.id}`;
+const askConflict = () => new Promise<ConflictChoice>(res => useAccount.setState({ conflict: c => { useAccount.setState({ conflict: null }); res(c); } }));
+const me = () => useAccount.getState().user!;
+
+export async function initAccount() {
+  const user = await api<User>('/api/me').catch(() => null); // 401, offline or no API: guest
+  if (!user) { useAccount.setState({ store: new IndexedDbDocStore() }); return; }
+  useAccount.setState({ user });
+  try {
+    const last = localStorage.getItem(LAST(user));
+    const books = await api<BookMeta[]>('/api/books');
+    openBook(books.find(b => b.id === last)?.id ?? books[0]?.id ?? await createBook('playroom'));
+  } catch (e) {
+    console.error('[book-studio] Không mở được sách trên máy chủ — dùng sách trên máy này.', e);
+    useAccount.setState({ user: null, store: new IndexedDbDocStore() });
+    return;
+  }
+  // the guest book exists only once it has been edited (the engine saves on commit)
+  const hasGuest = !!await guestExport().catch(() => null);
+  useAccount.setState({ hasGuest, guestOffer: hasGuest && !localStorage.getItem(ASKED(user)) });
+}
+
+/** Google sign-in in a popup so the open page survives; the callback page answers on this channel (window.opener is cut by Google's COOP). */
+let authChannel: BroadcastChannel | undefined;
+export function signIn() {
+  if (!authChannel) { authChannel = new BroadcastChannel('bs-auth'); authChannel.onmessage = () => { if (!useAccount.getState().user) void initAccount(); }; }
+  const w = 480, h = 640;
+  const p = window.open('/api/auth/google', 'bs-login', `popup,width=${w},height=${h},left=${screenX + (outerWidth - w) / 2},top=${screenY + (outerHeight - h) / 2}`);
+  if (!p) location.href = '/api/auth/google'; // popup blocked: full-page redirect as before
+}
+
+/** /s/<token>: the published copy, no account, no login prompt. */
+export async function initShared(token: string) {
+  const meta = document.createElement('meta'); meta.name = 'robots'; meta.content = 'noindex'; document.head.append(meta);
+  try {
+    const r = await api<{ doc: unknown }>(`/api/s/${encodeURIComponent(token)}`);
+    useAccount.setState({ store: new SharedDocStore(token, parseDoc(r.doc)) });
+  } catch (e) {
+    useAccount.setState({ sharedError: e instanceof ApiError && e.status === 404 ? 'Link này không còn được chia sẻ' : 'Không tải được sách, thử lại sau nhé' });
+  }
+}
+
+export function openBook(id: string) {
+  const user = me(), prev = useAccount.getState().store;
+  if (prev instanceof CloudDocStore && prev.bookId === id) { useAccount.setState({ panel: null }); return; }
+  localStorage.setItem(LAST(user), id); // the last book per device
+  useAccount.setState({ bookId: id, store: new CloudDocStore(user.id, id, askConflict), panel: null });
+}
+
+export async function createBook(themeKey: string) {
+  const th = getTheme(themeKey);
+  return (await api<{ id: string }>('/api/books', { method: 'POST', body: { doc: parseDoc(th.defaultDoc(th)) } })).id;
+}
+
+/** Guest book → account (POST /api/import); the local copy is cleared only once the server has it. */
+export async function uploadGuest() {
+  const doc = await guestExport();
+  if (!doc) return;
+  const { id } = await api<{ id: string }>('/api/import', { method: 'POST', body: { doc } });
+  await clearGuest();
+  useAccount.setState({ hasGuest: false });
+  openBook(id);
+}
+export function dismissGuestOffer() { localStorage.setItem(ASKED(me()), '1'); useAccount.setState({ guestOffer: false }); }
+
+/** Drops every trace of the user on this device, then reloads into guest mode. */
+async function leave(user: User) {
+  const s = useAccount.getState().store;
+  if (s instanceof CloudDocStore) s.close();
+  await wipeUserCache(user.id).catch(() => undefined);
+  localStorage.removeItem(LAST(user)); localStorage.removeItem(ASKED(user));
+  location.reload();
+}
+export async function logout() {
+  const s = useAccount.getState().store;
+  if (s instanceof CloudDocStore && s.dirty && !confirm('Còn thay đổi chưa lưu lên máy chủ — đăng xuất bây giờ sẽ mất chúng. Vẫn đăng xuất?')) return;
+  await api('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+  await leave(me());
+}
+export async function deleteAccount() {
+  if (!confirm('Xoá tài khoản sẽ xoá VĨNH VIỄN tất cả sách, ảnh và lịch sử phiên bản của bạn trên máy chủ. Tiếp tục?')) return;
+  if (!confirm('Chắc chắn chưa? Không thể khôi phục sau khi xoá.')) return;
+  await api('/api/me', { method: 'DELETE' });
+  await leave(me());
+}

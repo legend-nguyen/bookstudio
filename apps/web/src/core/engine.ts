@@ -1,0 +1,382 @@
+// The app object of legacy main.js: renderer, scene, camera choreography, view-mode interaction, loop, commit/save.
+// React owns the DOM chrome; it talks to the engine through methods and the typed events below.
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import {
+  CAMERA_FAR, CAMERA_FOV, CAMERA_NEAR, CAMERA_UP, CH, COVER_H, CW, MAX_PIXEL_RATIO, PH, PW, PX, PY, TONE_MAPPING_EXPOSURE,
+  History, clamp, hitTest, parseDoc, type Doc, type DocSnapshot, type DocStore,
+} from '@bs/shared';
+import { Book, type PickResult, type Turn } from './book';
+import { ToyManager } from './toys';
+import { fontsReady, onImageLoaded, tocLayout } from './render';
+import { getTheme } from '../themes';
+import type { Environment, Theme } from '../themes/types';
+
+export type Mode = 'view' | 'edit';
+export type Tab = 'page' | 'scene' | 'site';
+export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'offline';
+/** Editor selection: the active surface (page id | 'cover') and the selected element on it. */
+export interface Sel { surf: string | null; id: string | null }
+export interface EngineEvents {
+  spread: number; docVersion: number; saveStatus: SaveStatus; mode: Mode; tab: Tab; selection: Sel;
+  /** `#chat` link followed: open the chat panel. */
+  chat: boolean;
+  /** Id of the selected element being edited in place (textarea over the page), or null. */
+  inline: string | null;
+  toast: string;
+  /** Selected toy in the scene tab (ring on the floor), or null. */
+  toy: string | null;
+  /** Live edit of site / chat fields (no commit yet): the hero, nav and chat re-read the doc. */
+  site: number;
+}
+type Listener = (v: never) => void;
+
+declare global { interface Window { __app?: Engine } }
+
+const cssVar = (n: string) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(n)) || 0;
+
+export class Engine {
+  readonly renderer: THREE.WebGLRenderer; readonly scene = new THREE.Scene(); readonly camera: THREE.PerspectiveCamera;
+  readonly book: Book; readonly toys: ToyManager; readonly history = new History();
+  doc!: Doc; theme!: Theme; env: Environment | null = null;
+  mode: Mode = 'view'; tab: Tab = 'page'; paused = false; sel: Sel = { surf: null, id: null }; inline: string | null = null; toySel: string | null = null;
+  /** The saved doc failed validation: never overwrite it with what is shown instead. */
+  readOnly = false;
+
+  private pmrem: THREE.PMREMGenerator; private envRT: THREE.WebGLRenderTarget;
+  private listeners = new Map<keyof EngineEvents, Set<Listener>>();
+  private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  private disposed = false;
+  private camPos = new THREE.Vector3(); private camLook = new THREE.Vector3();
+  private tPos = new THREE.Vector3(); private tLook = new THREE.Vector3();
+  private mouse = new THREE.Vector2(); private ndc = new THREE.Vector2();
+  readonly ray = new THREE.Raycaster();
+  private drag: { t: Turn; idx: number; x: number; th0: number; moved: boolean } | null = null;
+  private down: [number, number] | null = null; private hoverToy: string | null = null;
+  private siteBack = 0; private siteRev = 0;
+  private stages = new Map<string, { el: HTMLElement; surf: HTMLElement }>();
+
+  constructor(readonly canvas: HTMLCanvasElement, readonly store: DocStore) {
+    const renderer = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, MAX_PIXEL_RATIO));
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = TONE_MAPPING_EXPOSURE;
+
+    this.pmrem = new THREE.PMREMGenerator(renderer);
+    const room = new RoomEnvironment();
+    this.envRT = this.pmrem.fromScene(room, 0.04); room.dispose();
+    this.scene.environment = this.envRT.texture;
+    this.scene.environmentIntensity = 0.35;
+
+    this.camera = new THREE.PerspectiveCamera(CAMERA_FOV, innerWidth / innerHeight, CAMERA_NEAR, CAMERA_FAR);
+    this.camera.up.set(...CAMERA_UP); // keeps "screen up" = −z in every view, incl. straight top-down
+
+    this.book = new Book(this.scene, renderer, r => store.assetUrl(r));
+    this.toys = new ToyManager(this.scene);
+  }
+
+  /** Load (or default) doc → fonts → build → first frame. Resolves after the first frame is rendered. */
+  async boot(): Promise<void> {
+    let doc: Doc | null = null;
+    try { doc = await this.store.load(); } catch (e) {
+      console.error('[book-studio] Dữ liệu đã lưu không hợp lệ — mở sách mặc định và KHÔNG ghi đè dữ liệu cũ.', e);
+      this.readOnly = true;
+    }
+    await fontsReady();
+    if (this.disposed) return;
+    const theme = getTheme(doc?.theme ?? 'playroom');
+    this.doc = doc ?? parseDoc(theme.defaultDoc(theme));
+    this.switchTheme(theme);
+    this.applyScene();
+    this.history.reset(this.doc);
+
+    onImageLoaded(this.repaintAll);
+    document.fonts.addEventListener('loadingdone', this.repaintAll);
+    const c = this.canvas;
+    c.addEventListener('pointerdown', this.onDown); c.addEventListener('pointermove', this.onMove);
+    c.addEventListener('pointerleave', this.onLeave); c.addEventListener('pointerup', this.onUp);
+    addEventListener('keydown', this.onKey); addEventListener('resize', this.onResize);
+    addEventListener('dragover', this.onWinDragOver); addEventListener('drop', this.onWinDrop);
+    if (import.meta.env.DEV) window.__app = this; // handy for debugging in the console
+
+    this.cameraTarget(); this.camPos.copy(this.tPos).add(new THREE.Vector3(0, 1.2, 1)); this.camLook.copy(this.tLook);
+    this.emit('docVersion', this.doc.version); this.emit('spread', this.book.spread);
+    if (this.readOnly) this.emit('saveStatus', 'error');
+    return new Promise(res => this.startLoop(res));
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.saveTimer !== undefined) { clearTimeout(this.saveTimer); this.save(); } // don't drop a pending save (HMR / unmount)
+    this.renderer.setAnimationLoop(null);
+    const c = this.canvas;
+    c.removeEventListener('pointerdown', this.onDown); c.removeEventListener('pointermove', this.onMove);
+    c.removeEventListener('pointerleave', this.onLeave); c.removeEventListener('pointerup', this.onUp);
+    removeEventListener('keydown', this.onKey); removeEventListener('resize', this.onResize);
+    removeEventListener('dragover', this.onWinDragOver); removeEventListener('drop', this.onWinDrop);
+    document.fonts.removeEventListener('loadingdone', this.repaintAll);
+    onImageLoaded(() => {});
+    this.book.dispose(); this.toys.dispose(); this.env?.dispose(); this.env = null;
+    this.envRT.dispose(); this.pmrem.dispose(); this.renderer.dispose();
+    this.listeners.clear();
+    if (window.__app === this) delete window.__app;
+  }
+
+  /* ---------- events ---------- */
+  on<K extends keyof EngineEvents>(k: K, f: (v: EngineEvents[K]) => void): () => void {
+    let s = this.listeners.get(k); if (!s) this.listeners.set(k, s = new Set());
+    const set = s; set.add(f); return () => { set.delete(f); };
+  }
+  private emit<K extends keyof EngineEvents>(k: K, v: EngineEvents[K]) { this.listeners.get(k)?.forEach(f => (f as (v: EngineEvents[K]) => void)(v)); }
+
+  /* ---------- document ---------- */
+  // persist + undo point
+  commit() {
+    if (!this.history.commit(this.doc)) return;
+    this.emit('docVersion', ++this.doc.version);
+    this.saveSoon();
+  }
+  saveSoon() {
+    if (this.readOnly) { this.emit('saveStatus', 'error'); return; }
+    this.emit('saveStatus', 'saving');
+    clearTimeout(this.saveTimer); this.saveTimer = setTimeout(() => this.save(), 600);
+  }
+  /** Status reported by the store outside a save() call (cloud retries, offline). */
+  setSaveStatus(s: SaveStatus) { this.emit('saveStatus', s); }
+  private save() {
+    this.saveTimer = undefined;
+    this.store.save(this.doc).then(() => this.emit('saveStatus', 'saved'), () => this.emit('saveStatus', 'error'));
+  }
+  // repaint page(s) after data change; per-frame safe (no React update)
+  markDirty(id?: string | null) { if (id) this.book.markDirty(id); else this.book.markAll(); }
+  private repaintAll = () => { this.book.markAll(); };
+  rebuildBook() { this.book.build(this.doc, this.theme); this.emit('spread', this.book.spread); }
+  applyScene() { const s = this.doc.scene; this.env?.setSun(s.sunAzimuth, s.sunElevation, s.sunIntensity); }
+  applySite() { this.emit('site', ++this.siteRev); }
+  // swap in a whole document (undo / import / reset); uploaded assets stay with the store
+  applyDoc(d: DocSnapshot) {
+    this.doc = { ...d, version: this.doc.version + 1, assets: this.doc.assets };
+    if (d.theme !== this.theme.key) this.switchTheme(getTheme(d.theme));
+    else { this.book.build(this.doc, this.theme); this.toys.build(this.doc.toys, this.theme); }
+    this.applyScene();
+    this.emit('docVersion', this.doc.version); this.emit('spread', this.book.spread);
+  }
+  // pages stay; the room's toys and the book cloth/spine take the new theme's defaults (old toy types don't exist there)
+  setTheme(key: string) { const th = getTheme(key), d = th.defaultDoc(th); this.doc.theme = th.key; this.doc.toys = d.toys; this.doc.book = d.book; this.switchTheme(th); this.applyScene(); }
+  private switchTheme(th: Theme) {
+    this.theme = th;
+    this.env?.dispose(); this.env = th.buildEnvironment(this.scene, this.renderer);
+    const ui = th.ui, r = document.documentElement.style;
+    r.setProperty('--accent', ui.accent); r.setProperty('--accent-ink', ui.accentInk); r.setProperty('--glass', ui.glass); r.setProperty('--ink', ui.ink);
+    r.setProperty('--wood', th.palette.wood);
+    this.book.build(this.doc, th); this.toys.build(this.doc.toys, th);
+  }
+
+  /* ---------- UI state ---------- */
+  goTo(s: number) { const r = this.book.goTo(s); this.emit('spread', this.book.spread); return r; }
+  setPaused(v: boolean) { this.paused = v; }
+  // legacy Editor.enter() / exit()
+  setMode(m: Mode) {
+    if (m === this.mode) return;
+    const b = this.book; this.mode = m;
+    b.opts.hint = m === 'view'; b.hovered = null; b.playAll = false; b.markAll();
+    if (m === 'edit') { this.emit('chat', false); this.emit('mode', m); this.setTab(this.tab); return; }
+    this.toys.showRing(null); this.siteBack = 0; this.setSelection(this.sel.surf, null);
+    this.emit('mode', m); this.toast('Chế độ xem — bấm “✎ Chỉnh sửa sách” để sửa tiếp');
+  }
+  setTab(t: Tab) {
+    this.tab = t; this.toys.showRing(t === 'scene' ? this.toySel : null);
+    if (t !== 'page') { this.setSelection(this.sel.surf, null); this.book.playAll = false; }
+    // the website tab previews the landing view (closed book + hero); come back to the same page afterwards
+    if (t === 'site' && this.book.spread > 0) { this.siteBack = this.book.spread; this.goTo(0); }
+    else if (t !== 'site' && this.siteBack) { const s = this.siteBack; this.siteBack = 0; if (this.book.spread === 0) this.goTo(s); }
+    this.emit('tab', t);
+  }
+  setSelection(surf: string | null, id: string | null) {
+    if (surf === this.sel.surf && id === this.sel.id) return;
+    this.sel = { surf, id }; this.emit('selection', this.sel);
+  }
+  selectToy(id: string | null) {
+    this.toys.showRing(this.tab === 'scene' ? id : null);
+    if (id !== this.toySel) { this.toySel = id; this.emit('toy', id); }
+  }
+  setInline(id: string | null) { this.inline = id; this.emit('inline', id); }
+  toast(msg: string) { this.emit('toast', msg); }
+
+  /* ---------- editor stages: one overlay div per visible surface, glued to the 3D page every frame ---------- */
+  registerStage(id: string, el: HTMLElement) {
+    const st = { el, surf: el.querySelector<HTMLElement>('.surf')! };
+    this.stages.set(id, st); this.placeStages();
+    return () => { if (this.stages.get(id) === st) this.stages.delete(id); };
+  }
+  private placeStages() {
+    if (!this.stages.size) return;
+    const vis = this.book.visibleSurfaces(), turning = this.book.isTurning();
+    for (const [id, { el, surf }] of this.stages) {
+      const side = vis.find(v => v.id === id)?.side; if (!side) continue;
+      const pts = this.book.corners(side).map(p => p.project(this.camera));
+      const xs = pts.map(p => (p.x + 1) / 2 * innerWidth), ys = pts.map(p => (1 - p.y) / 2 * innerHeight);
+      const l = Math.min(...xs), t = Math.min(...ys), w = Math.max(...xs) - l, h = Math.max(...ys) - t;
+      const s = el.style; s.left = l + 'px'; s.top = t + 'px'; s.width = w + 'px'; s.height = h + 'px';
+      const sx = w / PX, sy = h / (id === 'cover' ? COVER_H : PY);
+      surf.style.transform = `scale(${sx},${sy})`; surf.style.setProperty('--s', String(sx));
+      el.classList.toggle('turning', turning);
+    }
+  }
+  spreadOfToc() { const i = this.doc.pages.findIndex(p => p.elements.some(e => e.type === 'toc')); return i >= 0 ? this.book.spreadOfPage(i) : 1; }
+
+  followHref(href: string | null | undefined): boolean {
+    if (!href) return false;
+    const book = this.book;
+    if (href === '#next') return this.goTo(book.spread + 1), true;
+    if (href === '#prev') return this.goTo(book.spread - 1), true;
+    if (href === '#cover') return this.goTo(0), true;
+    if (href === '#chat') return this.emit('chat', true), true;
+    if (href.startsWith('#page:')) {
+      const k = href.slice(6); let i = this.doc.pages.findIndex(p => p.id === k);
+      if (i < 0 && /^\d+$/.test(k)) i = clamp(+k, 0, this.doc.pages.length - 1);
+      if (i >= 0) this.goTo(book.spreadOfPage(i));
+      return true;
+    }
+    if (/^mailto:|^tel:/.test(href)) { location.href = href; return true; }
+    if (/^https?:/.test(href)) { open(href, '_blank', 'noopener'); return true; }
+    return false;
+  }
+
+  /* ---------- camera choreography ---------- */
+  cameraTarget() {
+    const { camera, book, tPos, tLook } = this;
+    const tanY = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), tanX = tanY * camera.aspect, cam = this.theme.camera;
+    const editing = this.mode === 'edit';
+    if (editing && this.tab === 'page') {
+      // straight top-down, page canvases map 1:1 onto screen rectangles between the panels
+      const L = cssVar('--L'), R = cssVar('--R'), T = cssVar('--T'), B = 70;
+      const availW = Math.max(200, innerWidth - L - R - 60), availH = Math.max(200, innerHeight - T - B - 50);
+      let cx = 0, cz = 0, w = 2 * PW, h = PH;
+      if (book.spread === 0) { const c = book.corners('cover'); cx = (c[0]!.x + c[2]!.x) / 2; cz = (c[0]!.z + c[2]!.z) / 2; w = CW; h = CH; }
+      const wpp = Math.max(w * 1.04 / availW, h * 1.08 / availH);
+      const d = wpp * innerHeight / (2 * tanY);
+      const ox = (L + innerWidth - R) / 2 - innerWidth / 2, oy = (T + 10 + innerHeight - B) / 2 - innerHeight / 2;
+      tLook.set(cx - ox * wpp, 0.04, cz - oy * wpp); tPos.set(tLook.x, 0.04 + d, tLook.z + 1e-4);
+      return;
+    }
+    if (editing && this.tab === 'scene') {
+      const L = cssVar('--L'), R = cssVar('--R');
+      const frac = (innerWidth - L - R) / innerWidth, d = Math.max(9.5 / (2 * tanX * frac), 6.4 / (2 * tanY)), el = THREE.MathUtils.degToRad(60);
+      const shift = ((L - R) / 2) / innerWidth * 2 * tanX * d;
+      tLook.set(.1 - shift, 0, -.1); tPos.set(tLook.x, Math.sin(el) * d, tLook.z + Math.cos(el) * d);
+      return;
+    }
+    if (book.spread <= 0) {
+      const d = Math.max(7.2, 3.9 / tanX * .78), el = THREE.MathUtils.degToRad(cam.overviewEl || 56);
+      tLook.set(.25, 0, -.45); tPos.set(tLook.x + .2, Math.sin(el) * d, tLook.z + Math.cos(el) * d);
+    } else {
+      const d = Math.max(3.5 / (2 * tanX), 1.3 / (2 * tanY)) * 1.16, el = THREE.MathUtils.degToRad(cam.openEl || 70);
+      tLook.set(0, .04, .02); tPos.set(0, Math.sin(el) * d, tLook.z + Math.cos(el) * d);
+    }
+    if (editing) { const L = cssVar('--L'), R = cssVar('--R'); const sh = (R - L) / innerWidth * 2 * tanX * tPos.distanceTo(tLook) * .5; tLook.x += sh; tPos.x += sh; }
+    else { tPos.x += this.mouse.x * .12; tPos.z += this.mouse.y * .08; }
+  }
+  snapCamera() { this.cameraTarget(); this.camPos.copy(this.tPos); this.camLook.copy(this.tLook); }
+
+  /* ---------- picking (view mode) ---------- */
+  setNdc(e: { clientX: number; clientY: number }) { this.ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); this.ray.setFromCamera(this.ndc, this.camera); return this.ray; }
+  private pagePx() {
+    const m = this.book.group.matrixWorld, a = new THREE.Vector3(0, .05, 0).applyMatrix4(m).project(this.camera), b = new THREE.Vector3(PW, .05, 0).applyMatrix4(m).project(this.camera);
+    return Math.abs(b.x - a.x) * innerWidth / 2;
+  }
+  // what's under the pointer on a page: element link / toc row
+  private linkAt(p: PickResult | null): string | null {
+    if (!p?.surfId) return null;
+    const data = this.book.data(p.surfId); if (!data) return null;
+    const h = hitTest(data, p.x, p.y);
+    if (!h) return null;
+    if (h.el.href) return h.el.href;
+    if (h.el.type === 'toc') { const r = (tocLayout.get(h.el.id) || []).find(r => h.ly >= r.y0 && h.ly < r.y1); if (r) return '#page:' + this.doc.pages[r.pageIndex]!.id; }
+    return null;
+  }
+  private onDown = (e: PointerEvent) => {
+    // edit mode: a click on the canvas (outside the page stages) deselects
+    if (this.mode !== 'view') { if (this.tab === 'page' && this.sel.id) this.setSelection(this.sel.surf, null); return; }
+    const book = this.book;
+    this.setNdc(e); this.down = [e.clientX, e.clientY];
+    const p = book.pick(this.ray);
+    if (p && p.surfId && p.surfId !== 'cover' && book.spread > 0) {
+      if (p.right && p.u > .8 && book.spread < book.MAXS) this.drag = { t: book.turns[book.spread]!, idx: book.spread, x: e.clientX, th0: 0, moved: false };
+      else if (!p.right && p.u < .2) this.drag = { t: book.turns[book.spread - 1]!, idx: book.spread - 1, x: e.clientX, th0: Math.PI, moved: false };
+    }
+    this.canvas.setPointerCapture(e.pointerId);
+  };
+  private onMove = (e: PointerEvent) => {
+    if (this.mode !== 'view') return;
+    this.setNdc(e); this.mouse.set(this.ndc.x, -this.ndc.y);
+    const drag = this.drag;
+    if (drag) {
+      const dx = e.clientX - drag.x; if (Math.abs(dx) > 6) drag.moved = true;
+      if (drag.moved) { drag.t.tw = null; drag.t.theta = clamp(drag.th0 - dx / (this.pagePx() * 1.6) * Math.PI, 0, Math.PI); drag.t.dirty = true; }
+      return;
+    }
+    const p = this.book.pick(this.ray);
+    this.book.hovered = p?.surfId ?? null;
+    const toy = this.toys.pick(this.ray);
+    if (toy && toy !== this.hoverToy) this.toys.hop(toy);
+    this.hoverToy = toy;
+    this.canvas.style.cursor = this.linkAt(p) || p || toy ? 'pointer' : 'default';
+  };
+  private onLeave = () => { this.book.hovered = null; this.mouse.set(0, 0); };
+  private onUp = (e: PointerEvent) => {
+    if (this.mode !== 'view') return;
+    const { book, drag, down } = this;
+    if (drag && drag.moved) {
+      const t = drag.t, done = t.theta > Math.PI / 2;
+      t.tw = { from: t.theta, to: done ? Math.PI : 0, start: performance.now() / 1000, dur: .45 };
+      book.spread = done ? drag.idx + 1 : drag.idx; this.emit('spread', book.spread); this.drag = null; return;
+    }
+    this.drag = null;
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
+    this.setNdc(e);
+    const p = book.pick(this.ray); if (!p) return;
+    if (book.spread === 0) { this.goTo(1); return; }
+    if (this.followHref(this.linkAt(p))) return;
+    this.goTo(book.spread + (p.right ? 1 : -1));
+  };
+  private onKey = (e: KeyboardEvent) => {
+    if (this.mode !== 'view' || (e.target as Element | null)?.closest?.('input,textarea')) return;
+    if (e.key === 'ArrowRight') this.goTo(this.book.spread + 1);
+    if (e.key === 'ArrowLeft') this.goTo(this.book.spread - 1);
+    if (e.key === 'Escape') this.goTo(0);
+  };
+  // never let the browser navigate away when a file misses the drop zone
+  private onWinDragOver = (e: DragEvent) => { e.preventDefault(); };
+  private onWinDrop = (e: DragEvent) => {
+    e.preventDefault();
+    if (this.mode === 'edit' && e.dataTransfer?.files.length && !(e.target as Element | null)?.closest?.('.stage,.upload')) this.toast('Thả ảnh lên một trang sách để chèn ảnh nhé 📖');
+  };
+  private onResize = () => {
+    this.camera.aspect = innerWidth / innerHeight; this.camera.updateProjectionMatrix(); this.renderer.setSize(innerWidth, innerHeight);
+  };
+
+  /* ---------- loop ---------- */
+  private startLoop(onFirstFrame: () => void) {
+    const clock = new THREE.Clock(); let elapsed = 0, first = true;
+    this.renderer.setAnimationLoop(() => {
+      const dt = Math.min(clock.getDelta(), .05), { book, camera } = this;
+      if (!this.paused) elapsed += dt;
+      book.update(dt, this.mode === 'edit' && this.tab === 'page');
+      this.cameraTarget();
+      const k = 1 - Math.exp(-dt * (this.mode === 'edit' ? 4.5 : 2.4));
+      this.camPos.lerp(this.tPos, k); this.camLook.lerp(this.tLook, k);
+      camera.position.copy(this.camPos); camera.lookAt(this.camLook); camera.updateMatrixWorld();
+      if (this.mode === 'edit' && this.tab === 'page') this.placeStages();
+      book.tick(dt, this.paused);
+      this.toys.update(dt, this.paused);
+      this.env?.update(dt, elapsed, this.paused, this.doc.scene.motes !== false);
+      this.renderer.render(this.scene, camera);
+      if (first) { first = false; onFirstFrame(); }
+    });
+  }
+}

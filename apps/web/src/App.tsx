@@ -1,21 +1,33 @@
-import { useEffect, useRef } from 'react';
-import { PX, PY, COVER_H } from '@bs/shared';
+import { lazy, Suspense, useEffect } from 'react';
+import { SceneCanvas } from './ui/SceneCanvas';
+import { ChatWidget } from './ui/ChatWidget';
+import { Hero, Hud, Loader, EditPill, SiteNav } from './ui/Chrome';
+import { useUi } from './ui/store';
+import { Toasts } from './ui/Toasts';
+import { AccountLayer } from './ui/Account';
+import { useAccount } from './ui/auth';
+import { SharedDocStore } from './store/SharedDocStore';
 
-// Phase 0 shell: the <canvas> the Engine will own. The Engine (created/disposed in this effect) arrives in a later phase.
+const EditorShell = lazy(() => import('./ui/editor/EditorShell'));
+
 export function App() {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    if (import.meta.env.DEV) console.info('[book-studio] canvas ready', { PX, PY, COVER_H });
-    return () => { /* engine.dispose() */ };
-  }, []);
+  const mode = useUi(s => s.mode), tab = useUi(s => s.tab), store = useAccount(s => s.store), sharedError = useAccount(s => s.sharedError);
+  const shared = store instanceof SharedDocStore;
+  // legacy CSS switches the chrome on body.edit / body.tab-*
+  useEffect(() => { document.body.className = (mode === 'edit' ? 'edit ' : '') + 'tab-' + tab; }, [mode, tab]);
   return (
     <>
-      <canvas id="gl" ref={canvasRef} style={{ position: 'fixed', inset: 0, width: '100%', height: '100%', display: 'block' }} />
-      <div id="loader" style={{ position: 'fixed', inset: 0, display: 'grid', placeItems: 'center', font: '600 18px "Baloo 2", system-ui', color: '#6E3F18' }}>
-        đang mở hộp đồ chơi…
-      </div>
+      {store && <SceneCanvas store={store}>
+        <SiteNav />
+        <Hero />
+        <Hud />
+        <EditPill />
+        <ChatWidget />
+        <Toasts />
+        {mode === 'edit' && <Suspense><EditorShell /></Suspense>}
+        {shared ? <footer className="shared-foot">Được chia sẻ bằng <b>Xưởng sách</b></footer> : <AccountLayer />}
+      </SceneCanvas>}
+      {sharedError ? <div className="shared-gone"><p>{sharedError}</p><a className="btn pri" href="/">Về Xưởng sách</a></div> : <Loader />}
     </>
   );
 }

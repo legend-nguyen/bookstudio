@@ -4,3 +4,11 @@ dist/
 *.log
 .vite/
 *.tsbuildinfo
+.env
+.env.*
+!.env.example
+
+# brand build inputs/outputs (font: see brand/llstudio/GUIDELINES.md)
+brand/_font/
+brand/renders/
+brand/logo-concepts/renders/

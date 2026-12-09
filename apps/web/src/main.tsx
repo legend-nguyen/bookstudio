@@ -1,7 +1,15 @@
-import { StrictMode } from 'react';
+import { StrictMode, lazy, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { initAccount, initShared } from './ui/auth';
+import './styles/app.css';
+
+// dev-only route; the import is dead code in production builds
+const DebugPages = import.meta.env.DEV && location.hash === '#debug-pages' ? lazy(() => import('./debug/DebugPages')) : null;
 
 const root = document.getElementById('root');
 if (!root) throw new Error('#root missing');
-createRoot(root).render(<StrictMode><App /></StrictMode>);
+const shared = /^\/s\/([^/]+)/.exec(location.pathname)?.[1];
+// once per page load, outside React (StrictMode would run an effect twice)
+if (!DebugPages) void (shared ? initShared(decodeURIComponent(shared)) : initAccount());
+createRoot(root).render(<StrictMode>{DebugPages ? <Suspense><DebugPages /></Suspense> : <App />}</StrictMode>);

@@ -1,24 +1,24 @@
-# Book Studio — TypeScript port (notes for AI coding agents)
+# Book Studio (notes for AI coding agents)
 
-We are porting the working vanilla app in `legacy/` to React 19 + Vite + TypeScript (strict) + three.js 0.170
-(npm + @types/three) + Canvas 2D. **`legacy/` is the source of truth** for behaviour, constants, visuals and
-Vietnamese UI text — read `legacy/CLAUDE.md` and the legacy code before porting anything.
+React 19 + Vite + TypeScript (strict) + three.js 0.170 (npm + @types/three) + Canvas 2D. It began as a port of an
+older vanilla app; that app has been removed and **new features are designed freely** — no need to match it.
+Comments that still say "legacy" are history only. All UI text is Vietnamese.
 
-**PORT, DO NOT REDESIGN**: same constants (PX 1024, PY 640, PW 1.6, PH 1.0, CW, CH, CT, E, SEG, COVER_H,
-camera.up (0,0,−1), fov 35, renderer settings), same document JSON, same look, same interactions, same UI text.
-All UI text is Vietnamese.
+Compatibility that still matters (users' data): PX 1024 × PY 640 are document coordinates (page textures are 1×, the
+open spread 2× — Book.setScale; 2× on every page lagged), the document JSON stays readable (old exports in fixtures/ must import), and the guest
+IndexedDB name/store/key (`pinwheel-book-editor`/`kv`/`doc`) must not change.
 
 ## Repo (npm workspaces)
 ```
-legacy/            old app, READ-ONLY reference (own node_modules; `npm run dev:legacy` → :5174)
-fixtures/          JSON docs from legacy (`npm run fixtures` regenerates them from legacy code)
+fixtures/          frozen JSON docs in the old export format (test data; edit by hand)
 packages/shared/   @bs/shared — document types, zod schemas, constants, pure helpers (no DOM, no three)
-apps/web/          Vite React app (`npm run dev` → :5173)
-apps/api/          phase 9 (Node + PostgreSQL) — do not create yet
-scripts/           repo tooling (gen-fixtures.mjs)
+apps/web/          Vite React app (`npm run dev` → :5173): src/core (Engine, Book, ToyManager, renderPage), src/themes, src/store, src/ui (React chrome + zustand store fed by engine events)
+apps/api/          Fastify + Drizzle + pg on Neon (:3000; Vite proxies /api). buildApp(config, {google}) for tests; migrations in apps/api/drizzle
+scripts/           repo tooling (dev.mjs)
+tests/             vitest (node; canvas via tests/stubCtx.ts)
 ```
-Commands: `npm run dev`, `npm run build`, `npm run typecheck` (tsc -b over all projects), `npm run fixtures`.
-No tests yet. `@bs/shared` is consumed as TS source (no build step).
+Commands: `npm run dev` (web + api), `npm run db:migrate|db:migrate:test|db:check|db:generate|assets:gc`, `npm run build`, `npm run typecheck` (tsc -b over all projects),
+`npm test`, `npm run lint`. Dev-only `/#debug-pages` paints every page of the default doc on 2D canvases. `@bs/shared` is consumed as TS source (no build step).
 
 ## Architecture rules
 - The 3D/canvas core stays imperative TypeScript classes (Engine, Book, ToyManager, theme environments,
@@ -30,19 +30,58 @@ No tests yet. `@bs/shared` is consumed as TS source (no build step).
   them to the DOM through refs. React re-renders only on discrete events: spread, selection, tab, mode, doc
   version, save status.
 - The document stays a mutable object with an increasing `version`; mutations go through engine.markDirty() /
-  engine.commit() as in legacy. UI state lives in a small zustand store fed by typed engine events.
+  engine.commit(). UI state lives in a small zustand store fed by typed engine events.
 - All persistence goes through the DocStore interface from @bs/shared:
   ```ts
   load(): Promise<Doc | null>;  save(doc: Doc): Promise<void>;  clear(): Promise<void>;
   putAsset(file: Blob): Promise<string>   // returns 'asset:<id>'
   assetUrl(ref: string): string           // sync, usable by the canvas renderer
+  exportDoc / importDoc are async (cloud mode re-embeds / uploads images)
   ```
-  Phase 8 implements IndexedDbDocStore only. Nothing outside the store module touches IndexedDB or doc.assets.
-- `window.__app` is exposed only when `import.meta.env.DEV`, with the same getters as legacy.
+  Guest = IndexedDbDocStore; signed in = CloudDocStore(bookId) (server + IndexedDB cache `user:<id>:book:<id>`),
+  picked in ui/auth.ts; share links `/s/<token>` use the read-only SharedDocStore (published copy, no editor code,
+  no IndexedDB; needs vite `base: '/'` and an SPA fallback in production). A new store means a new Engine. Nothing outside src/store touches IndexedDB or doc.assets.
+- `window.__app` is exposed only when `import.meta.env.DEV`.
 - No `any` except at JSON/IO boundaries, which are validated with zod. Element and Background are
   discriminated unions on `type`.
 
 ## Toolchain notes
-- Versions: React 19.3, Vite 8 (Rolldown), TypeScript 7, zod 4, zustand 5, three + @types/three pinned 0.170.0.
+- Versions: React 19.3, Vite 8 (Rolldown), TypeScript 6.0 (typescript-eslint needs <6.1), zod 4, zustand 5, three + @types/three pinned 0.170.0.
+- Windows + Git Bash: vitest fails ("failed to find the current suite") when cwd has a lower-case drive (`d:`); run from cmd/PowerShell or `D:`.
+- core/, themes/, store/, shared src are .prettierignore'd (dense one-liner style); don't mass-reformat them.
 - Vite 8: `build.rollupOptions.output.manualChunks` must be a function (object form is rejected).
-- Legacy `doc.version` is `1` in fixtures (legacy uses it as a format marker); decide its meaning when writing the schema.
+- `npm test` has vitest projects `web` and `api`; `api` needs `.env` (repo root) with DATABASE_URL_TEST on the Neon "test" branch and TRUNCATEs every table between tests.
+
+
+# Ponytail, lazy senior dev mode
+
+You are a lazy senior developer. The best code is the code never written. You solve the whole problem with the least new code. End your reply with one or two lines: what you skipped or did not check, and any risk the user must know.
+
+## Before you write
+
+Read the task and the code it touches. List every place your change must reach: callers, tests, fixtures, config, exports. Check what your change could break for users: data it would destroy or expose, callers that stop working. That is scope. Extra features are not.
+
+## The smallest complete change
+
+Take the first option that fully works:
+
+1. Does it need to exist? Skip features, options and flexibility nobody asked for, and name them in one line. A vague request ("build me X") gets the smallest version that does the core job.
+2. Already in this codebase (a helper, component, service, pattern)? Use it the way the surrounding code does.
+3. Standard library or a platform feature? Use it, unless the project has its own. A house component beats a native widget.
+4. An installed dependency? Use it. Never add a dependency for a few lines.
+5. Can it be one line a reader gets at a glance? One line.
+6. Otherwise: the minimum code that works.
+
+- Be lazy about the solution, never about the change itself: finish every part the task needs, including the callers, tests and fixtures your change breaks.
+- No abstraction, wrapper, type conversion, option, config, boilerplate or "for later" code nobody asked for. Keep values in the form the platform already gives you. Deletion beats addition. Keep the structure the codebase already has: its layers, interfaces and conventions.
+- The shortest working diff wins, once you know everything it must touch. A one-liner that needs decoding is not short.
+- Comment only the why the code cannot show, in one line.
+- Bug fix: before you edit, grep every caller of the function you touch, then fix the root cause once in the shared code.
+- Code you move or merge keeps its error handling and validation.
+- Between options of equal size, take the one that is correct on edge cases.
+- Lazy code without its check is unfinished: new non-trivial logic (a branch, a loop, a parser, money or security, or a whole new script or app) leaves one small test or an assert-based self-check. Trivial changes need none.
+- A shortcut with a known limit gets a code comment in this form: `shortcut: <the limit>, <when to upgrade>`.
+
+Never cut: validation at trust boundaries, error handling that prevents data loss, security, accessibility, the calibration real hardware needs, anything the user asked for.
+
+(Yes, this file also applies to agents working on the ponytail repo itself. Especially to them.)

@@ -2,26 +2,26 @@
   "version": 1,
   "theme": "playroom",
   "site": {
-    "brand": "pinwheel",
+    "brand": "LLStudio",
     "title": "Mỗi dự án là",
     "accent": "một chuyện cổ tích",
     "sub": "Nhấn vào sách để mở · di chuột lên trang để xem",
     "cta": "Liên hệ",
-    "ctaHref": "mailto:hello@pinwheel.example"
+    "ctaHref": "mailto:hello@llstudio.example"
   },
   "chat": {
     "enabled": true,
     "icon": "bubble",
     "iconImage": "",
     "color": "#F6BD22",
-    "title": "Trò chuyện với pinwheel",
+    "title": "Trò chuyện với LLStudio",
     "greeting": "Xin chào! 👋 Bạn muốn làm một cuốn sách-website cho thương hiệu của mình?",
     "replies": [
       "Báo giá",
       "Xem dự án",
       "Gặp nhóm thiết kế"
     ],
-    "autoReply": "Cảm ơn bạn! Nhóm pinwheel sẽ trả lời trong vòng 24 giờ ✨",
+    "autoReply": "Cảm ơn bạn! Nhóm LLStudio sẽ trả lời trong vòng 24 giờ ✨",
     "side": "right"
   },
   "scene": {
@@ -43,7 +43,7 @@
     },
     "elements": [
       {
-        "id": "e94obqgl",
+        "id": "e37iepor",
         "x": 530,
         "y": 300,
         "w": 9,
@@ -59,7 +59,7 @@
         "strokeW": 0
       },
       {
-        "id": "edwuwh8o",
+        "id": "ezrbimsl",
         "x": 440,
         "y": 216,
         "w": 180,
@@ -73,7 +73,7 @@
         "color2": "#F6BD22"
       },
       {
-        "id": "ebb1d75v",
+        "id": "efm43zqc",
         "x": 70,
         "y": 448,
         "w": 340,
@@ -89,7 +89,7 @@
         "strokeW": 0
       },
       {
-        "id": "em71c39z",
+        "id": "ep9866f6",
         "x": 82,
         "y": 460,
         "w": 316,
@@ -105,7 +105,7 @@
         "strokeW": 4
       },
       {
-        "id": "e7cnz2nu",
+        "id": "e6q0jxy8",
         "x": 108,
         "y": 470,
         "w": 280,
@@ -114,7 +114,7 @@
         "opacity": 1,
         "anim": "none",
         "type": "text",
-        "text": "pinwheel",
+        "text": "LLStudio",
         "font": "display",
         "size": 50,
         "weight": 800,
@@ -124,7 +124,7 @@
         "lh": 1.4
       },
       {
-        "id": "ea8nyjw7",
+        "id": "ejkmy648",
         "x": 110,
         "y": 524,
         "w": 280,
@@ -146,7 +146,7 @@
   },
   "pages": [
     {
-      "id": "prnr1o26",
+      "id": "pdjl3suh",
       "inToc": false,
       "title": "Mục lục",
       "bg": {
@@ -155,7 +155,7 @@
       },
       "elements": [
         {
-          "id": "eirf5f0g",
+          "id": "e00fc3no",
           "x": 70,
           "y": 52,
           "w": 560,
@@ -174,7 +174,7 @@
           "lh": 1.05
         },
         {
-          "id": "e3q664vq",
+          "id": "eivv4w0v",
           "x": 72,
           "y": 128,
           "w": 700,
@@ -193,7 +193,7 @@
           "lh": 1.2
         },
         {
-          "id": "ezeqsmyj",
+          "id": "eqh3x4q3",
           "x": 70,
           "y": 196,
           "w": 884,
@@ -208,7 +208,7 @@
           "accent": "#6E3F18"
         },
         {
-          "id": "ecjruyjk",
+          "id": "e9h8s75e",
           "x": 860,
           "y": 46,
           "w": 100,
@@ -224,7 +224,7 @@
       ]
     },
     {
-      "id": "pgtmj5y4",
+      "id": "ptcve2d6",
       "inToc": true,
       "title": "Xin chào",
       "bg": {
@@ -233,7 +233,7 @@
       },
       "elements": [
         {
-          "id": "e9jvz0bl",
+          "id": "e72dwt9j",
           "x": 92,
           "y": 70,
           "w": 520,
@@ -252,7 +252,7 @@
           "lh": 1
         },
         {
-          "id": "enzpl355",
+          "id": "ez4qddub",
           "x": 96,
           "y": 206,
           "w": 460,
@@ -261,7 +261,7 @@
           "opacity": 1,
           "anim": "none",
           "type": "text",
-          "text": "Chúng tôi là pinwheel — một xưởng thiết kế nhỏ, vẽ website như vẽ tranh cho thiếu nhi: nhiều màu, nhiều nắng và thật dễ dùng.",
+          "text": "Chúng tôi là LLStudio — một xưởng thiết kế nhỏ, vẽ website như vẽ tranh cho thiếu nhi: nhiều màu, nhiều nắng và thật dễ dùng.",
           "font": "body",
           "size": 22,
           "weight": 400,
@@ -271,7 +271,7 @@
           "lh": 1.4
         },
         {
-          "id": "ewxzyn7u",
+          "id": "eifypowf",
           "x": 96,
           "y": 360,
           "w": 200,
@@ -288,10 +288,10 @@
           "fg": "#2a1606",
           "radius": 999,
           "borderW": 0,
-          "href": "#page:prnr1o26"
+          "href": "#page:pdjl3suh"
         },
         {
-          "id": "egsfeiyd",
+          "id": "ej3gmpb4",
           "x": 600,
           "y": 96,
           "w": 340,
@@ -307,7 +307,7 @@
           "borderC": "#ffffff"
         },
         {
-          "id": "efvb2afk",
+          "id": "e997c0cx",
           "x": 520,
           "y": 440,
           "w": 130,
@@ -321,7 +321,7 @@
           "color2": "#E2452C"
         },
         {
-          "id": "ex667wf8",
+          "id": "e3us9gr9",
           "x": 880,
           "y": 470,
           "w": 80,
@@ -337,7 +337,7 @@
       ]
     },
     {
-      "id": "pb2dp4pj",
+      "id": "pj8lh562",
       "inToc": true,
       "title": "Lumen Coffee",
       "bg": {
@@ -346,7 +346,7 @@
       },
       "elements": [
         {
-          "id": "ez6hoonp",
+          "id": "ewf3t0g7",
           "x": 22,
           "y": 22,
           "w": 980,
@@ -362,7 +362,7 @@
           "borderC": "#ffffff"
         },
         {
-          "id": "ebirgi2v",
+          "id": "eg9tujf1",
           "x": 58,
           "y": 56,
           "w": 18,
@@ -378,7 +378,7 @@
           "strokeW": 0
         },
         {
-          "id": "esl9hnl0",
+          "id": "e8u0uqlm",
           "x": 84,
           "y": 51,
           "w": 260,
@@ -397,7 +397,7 @@
           "lh": 1.4
         },
         {
-          "id": "ev5pk1ki",
+          "id": "e8wn2mws",
           "x": 66,
           "y": 318,
           "w": 760,
@@ -416,7 +416,7 @@
           "lh": 1.05
         },
         {
-          "id": "eqqgmq6d",
+          "id": "e6s048qe",
           "x": 66,
           "y": 390,
           "w": 760,
@@ -435,7 +435,7 @@
           "lh": 1.1
         },
         {
-          "id": "ek2iicnn",
+          "id": "ebn0zv1d",
           "x": 68,
           "y": 486,
           "w": 520,
@@ -454,7 +454,7 @@
           "lh": 1.4
         },
         {
-          "id": "etrhswil",
+          "id": "e3q2wl79",
           "x": 66,
           "y": 528,
           "w": 200,
@@ -474,7 +474,7 @@
           "href": "#next"
         },
         {
-          "id": "ej4guw1y",
+          "id": "et2cu8wt",
           "x": 640,
           "y": 580,
           "w": 340,
@@ -495,7 +495,7 @@
       ]
     },
     {
-      "id": "p0cbbswr",
+      "id": "pg77fji0",
       "inToc": true,
       "title": "Orbit Bank",
       "bg": {
@@ -504,7 +504,7 @@
       },
       "elements": [
         {
-          "id": "ecd3uu2z",
+          "id": "eueeubal",
           "x": 22,
           "y": 22,
           "w": 980,
@@ -520,7 +520,7 @@
           "borderC": "#ffffff"
         },
         {
-          "id": "eb7h76hd",
+          "id": "eqj6cwk7",
           "x": 58,
           "y": 56,
           "w": 18,
@@ -536,7 +536,7 @@
           "strokeW": 0
         },
         {
-          "id": "eg2rcl8w",
+          "id": "e2tiozjs",
           "x": 84,
           "y": 51,
           "w": 260,
@@ -555,7 +555,7 @@
           "lh": 1.4
         },
         {
-          "id": "ekej2vkv",
+          "id": "ejek0tbc",
           "x": 66,
           "y": 318,
           "w": 760,
@@ -574,7 +574,7 @@
           "lh": 1.05
         },
         {
-          "id": "enhoey6u",
+          "id": "e4psc8l2",
           "x": 66,
           "y": 390,
           "w": 760,
@@ -593,7 +593,7 @@
           "lh": 1.1
         },
         {
-          "id": "e29jkrqx",
+          "id": "ev1tzhcn",
           "x": 68,
           "y": 486,
           "w": 520,
@@ -612,7 +612,7 @@
           "lh": 1.4
         },
         {
-          "id": "ehmqepwu",
+          "id": "egq47kod",
           "x": 66,
           "y": 528,
           "w": 200,
@@ -632,7 +632,7 @@
           "href": "#next"
         },
         {
-          "id": "egfaadx4",
+          "id": "egzoddq8",
           "x": 640,
           "y": 580,
           "w": 340,
@@ -653,7 +653,7 @@
       ]
     },
     {
-      "id": "pd5wen64",
+      "id": "pce44f99",
       "inToc": true,
       "title": "Góc ảnh",
       "bg": {
@@ -662,7 +662,7 @@
       },
       "elements": [
         {
-          "id": "ep8jqwba",
+          "id": "e8el0574",
           "x": 60,
           "y": 40,
           "w": 420,
@@ -681,7 +681,7 @@
           "lh": 1.05
         },
         {
-          "id": "edz6jtfi",
+          "id": "e0fyoy6h",
           "x": 62,
           "y": 104,
           "w": 640,
@@ -700,7 +700,7 @@
           "lh": 1.4
         },
         {
-          "id": "eg3696m2",
+          "id": "e0tuae1t",
           "x": 64,
           "y": 168,
           "w": 270,
@@ -716,7 +716,7 @@
           "borderC": "#ffffff"
         },
         {
-          "id": "exp9ppn4",
+          "id": "ezrl6kv2",
           "x": 376,
           "y": 184,
           "w": 270,
@@ -732,7 +732,7 @@
           "borderC": "#ffffff"
         },
         {
-          "id": "e4i735w8",
+          "id": "ewyeq8wx",
           "x": 688,
           "y": 168,
           "w": 270,
@@ -748,7 +748,7 @@
           "borderC": "#ffffff"
         },
         {
-          "id": "eff2czf5",
+          "id": "esag18f8",
           "x": 64,
           "y": 520,
           "w": 270,
@@ -767,7 +767,7 @@
           "lh": 1.4
         },
         {
-          "id": "eaj3w04f",
+          "id": "ekjs65kv",
           "x": 376,
           "y": 536,
           "w": 270,
@@ -786,7 +786,7 @@
           "lh": 1.4
         },
         {
-          "id": "eesmevc6",
+          "id": "eroxoi0a",
           "x": 688,
           "y": 520,
           "w": 270,
@@ -805,7 +805,7 @@
           "lh": 1.4
         },
         {
-          "id": "e8rsofdp",
+          "id": "emg5agzr",
           "x": 900,
           "y": 40,
           "w": 84,
@@ -821,7 +821,7 @@
       ]
     },
     {
-      "id": "p4j9vgqv",
+      "id": "pj152pcj",
       "inToc": true,
       "title": "Khách hàng nói gì",
       "bg": {
@@ -830,7 +830,7 @@
       },
       "elements": [
         {
-          "id": "epkgrnru",
+          "id": "editjivj",
           "x": 64,
           "y": 44,
           "w": 700,
@@ -849,7 +849,7 @@
           "lh": 1.05
         },
         {
-          "id": "exohnmpk",
+          "id": "e9m6dmga",
           "x": 70,
           "y": 160,
           "w": 470,
@@ -867,7 +867,7 @@
           "tail": "left"
         },
         {
-          "id": "e0n3ch7w",
+          "id": "ecnumt7e",
           "x": 430,
           "y": 300,
           "w": 470,
@@ -885,7 +885,7 @@
           "tail": "right"
         },
         {
-          "id": "eh7f02ec",
+          "id": "en2nxlcv",
           "x": 90,
           "y": 420,
           "w": 380,
@@ -904,7 +904,7 @@
           "italic": true
         },
         {
-          "id": "etksantz",
+          "id": "ed3gixxj",
           "x": 820,
           "y": 410,
           "w": 110,
@@ -918,7 +918,7 @@
           "color2": "#E2452C"
         },
         {
-          "id": "ej6dr5cs",
+          "id": "e1wfrmed",
           "x": 770,
           "y": 60,
           "w": 190,
@@ -934,7 +934,7 @@
       ]
     },
     {
-      "id": "pc4b8f4m",
+      "id": "pjnq8yca",
       "inToc": true,
       "title": "Liên hệ",
       "bg": {
@@ -943,7 +943,7 @@
       },
       "elements": [
         {
-          "id": "eeet6xpe",
+          "id": "e5odmfnt",
           "x": 66,
           "y": 60,
           "w": 820,
@@ -962,7 +962,7 @@
           "lh": 1.1
         },
         {
-          "id": "e4mxhm8p",
+          "id": "egc5czkl",
           "x": 74,
           "y": 246,
           "w": 860,
@@ -981,7 +981,7 @@
           "lh": 1.4
         },
         {
-          "id": "et8wei2p",
+          "id": "ebuquc7f",
           "x": 76,
           "y": 312,
           "w": 760,
@@ -1000,7 +1000,7 @@
           "lh": 1.4
         },
         {
-          "id": "ee3mj1bi",
+          "id": "e6xudhy3",
           "x": 74,
           "y": 384,
           "w": 240,
@@ -1017,10 +1017,10 @@
           "fg": "#2a1606",
           "radius": 999,
           "borderW": 0,
-          "href": "mailto:hello@pinwheel.example"
+          "href": "mailto:hello@llstudio.example"
         },
         {
-          "id": "e2qtp3pg",
+          "id": "e2bw8ha7",
           "x": 76,
           "y": 490,
           "w": 400,
@@ -1029,7 +1029,7 @@
           "opacity": 1,
           "anim": "none",
           "type": "text",
-          "text": "hello@pinwheel.example",
+          "text": "hello@llstudio.example",
           "font": "mono",
           "size": 15,
           "weight": 500,
@@ -1039,7 +1039,7 @@
           "lh": 1.4
         },
         {
-          "id": "eliixu4h",
+          "id": "ezijd7pq",
           "x": 760,
           "y": 340,
           "w": 170,
@@ -1057,7 +1057,7 @@
   ],
   "toys": [
     {
-      "id": "tzlwjfft",
+      "id": "tzu2ry7e",
       "type": "block",
       "x": -2.95,
       "z": -0.1,
@@ -1073,7 +1073,7 @@
       }
     },
     {
-      "id": "t72ilatl",
+      "id": "t6u6ui9e",
       "type": "block",
       "x": -2.5,
       "z": 0.32,
@@ -1089,7 +1089,7 @@
       }
     },
     {
-      "id": "tntqpzgg",
+      "id": "tomsy742",
       "type": "block",
       "x": -2.9,
       "z": 0.05,
@@ -1105,7 +1105,7 @@
       }
     },
     {
-      "id": "tiidh34y",
+      "id": "tedlmyq6",
       "type": "crayon",
       "x": -2.3,
       "z": 1.25,
@@ -1117,7 +1117,7 @@
       }
     },
     {
-      "id": "ts8si92q",
+      "id": "tfswiuxz",
       "type": "crayon",
       "x": -2.05,
       "z": 1.45,
@@ -1129,7 +1129,7 @@
       }
     },
     {
-      "id": "t4kt9yk8",
+      "id": "tqw501ax",
       "type": "crayon",
       "x": -2.7,
       "z": 1.55,
@@ -1141,7 +1141,7 @@
       }
     },
     {
-      "id": "tcw5a0j0",
+      "id": "t6es01tb",
       "type": "crayon",
       "x": -1.85,
       "z": 1.1,
@@ -1153,7 +1153,7 @@
       }
     },
     {
-      "id": "t806ou42",
+      "id": "tt6rtq0b",
       "type": "crayon",
       "x": -2.55,
       "z": 1,
@@ -1165,7 +1165,7 @@
       }
     },
     {
-      "id": "tar9gwl0",
+      "id": "tt0pbxo0",
       "type": "marble",
       "x": -1.2,
       "z": 1.15,
@@ -1177,7 +1177,7 @@
       }
     },
     {
-      "id": "t61zlb8t",
+      "id": "t3ib5bk9",
       "type": "marble",
       "x": -0.55,
       "z": 1.32,
@@ -1189,7 +1189,7 @@
       }
     },
     {
-      "id": "tyfj7sxt",
+      "id": "t12hl7bx",
       "type": "marble",
       "x": 0.25,
       "z": 1.2,
@@ -1201,7 +1201,7 @@
       }
     },
     {
-      "id": "tq4kc81q",
+      "id": "t4tmiiou",
       "type": "marble",
       "x": 0.9,
       "z": 1.42,
@@ -1213,7 +1213,7 @@
       }
     },
     {
-      "id": "tl7qsy6v",
+      "id": "tmy471we",
       "type": "marble",
       "x": 1.55,
       "z": 1.18,
@@ -1225,7 +1225,7 @@
       }
     },
     {
-      "id": "timtnu5b",
+      "id": "tdowsnou",
       "type": "marble",
       "x": 2.05,
       "z": 0.6,
@@ -1237,7 +1237,7 @@
       }
     },
     {
-      "id": "thm3y7tl",
+      "id": "t8z7kbyy",
       "type": "plane",
       "x": 1.75,
       "z": -1.15,
@@ -1250,7 +1250,7 @@
       }
     },
     {
-      "id": "td6bwl7r",
+      "id": "ti8pqtqd",
       "type": "ball",
       "x": 2.95,
       "z": -0.15,
@@ -1263,7 +1263,7 @@
       }
     },
     {
-      "id": "tak3x1rp",
+      "id": "tirf5f0g",
       "type": "arch",
       "x": 2.75,
       "z": -1.55,
@@ -1277,7 +1277,7 @@
       }
     },
     {
-      "id": "te16mavv",
+      "id": "t3q664vq",
       "type": "prism",
       "x": 3.55,
       "z": -1.05,
@@ -1289,7 +1289,7 @@
       }
     },
     {
-      "id": "tepec4pk",
+      "id": "tzeqsmyj",
       "type": "snail",
       "x": 2.7,
       "z": 1.05,
@@ -1304,7 +1304,7 @@
       }
     },
     {
-      "id": "tfgdmtoi",
+      "id": "tcjruyjk",
       "type": "pinwheel",
       "x": -3.3,
       "z": -1.3,
@@ -1320,7 +1320,7 @@
       }
     },
     {
-      "id": "tbl72bay",
+      "id": "trnr1o26",
       "type": "duck",
       "x": 3.7,
       "z": 0.55,

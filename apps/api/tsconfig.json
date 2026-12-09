@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "types": ["node"], "outDir": "../../node_modules/.tsc/api" },
+  "include": ["src", "test", "scripts", "*.config.ts"],
+  "references": [{ "path": "../../packages/shared" }]
+}

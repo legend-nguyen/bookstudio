@@ -1,0 +1,9 @@
+# Dense one-liner style (originally ported line by line) — do not reformat.
+apps/web/src/core/
+apps/web/src/themes/
+apps/web/src/store/
+packages/shared/src/
+fixtures/
+node_modules/
+dist/
+package-lock.json

@@ -1,0 +1,66 @@
+import cookie from '@fastify/cookie';
+import multipart from '@fastify/multipart';
+import rateLimit from '@fastify/rate-limit';
+import { Google } from 'arctic';
+import { sql } from 'drizzle-orm';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import { hasZodFastifySchemaValidationErrors, serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { authRoutes, type GoogleClient } from './auth/routes';
+import { bookRoutes } from './books';
+import { shareRoutes } from './shares';
+import { loadSessionUser, type SessionUser } from './auth/sessions';
+import type { Config } from './config';
+import { createDb, type Db, type RunTx } from './db';
+import { httpError } from './errors';
+
+declare module 'fastify' {
+  interface FastifyInstance { db: Db; tx: RunTx; config: Config; requireUser: (req: FastifyRequest, reply: FastifyReply) => Promise<void> }
+  interface FastifyRequest { user: SessionUser | null }
+}
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+export async function buildApp(config: Config, opts: { google?: GoogleClient; logger?: boolean } = {}) {
+  const app = Fastify({ logger: opts.logger ?? false }).withTypeProvider<ZodTypeProvider>();
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+
+  const { pool, db, tx } = createDb(config.DATABASE_URL);
+  app.decorate('db', db).decorate('tx', tx).decorate('config', config).decorateRequest('user', null);
+  app.addHook('onClose', () => pool.end());
+
+  await app.register(cookie);
+  await app.register(rateLimit, { global: false }); // opted into per route (auth, uploads, import)
+  await app.register(multipart);
+
+  // CSRF guard: every mutating request must come from our own origin
+  app.addHook('onRequest', async req => {
+    if (!SAFE_METHODS.has(req.method) && req.headers.origin !== config.APP_ORIGIN) throw httpError(403, 'bad_origin', 'Yêu cầu không hợp lệ.');
+  });
+
+  app.setErrorHandler((err: Error & { statusCode?: number; code?: string }, req, reply) => {
+    if (hasZodFastifySchemaValidationErrors(err)) return reply.code(400).send({ error: { code: 'bad_request', message: err.message } });
+    const status = err.statusCode ?? 500;
+    if (status >= 500) req.log.error(err);
+    const code = status >= 500 ? 'internal' : status === 429 ? 'rate_limited' : err.code ?? 'error';
+    return reply.code(status).send({ error: { code, message: status >= 500 ? 'Lỗi máy chủ.' : err.message } });
+  });
+  app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: { code: 'not_found', message: 'Không tìm thấy.' } }));
+
+  app.decorate('requireUser', async (req: FastifyRequest, reply: FastifyReply) => {
+    req.user = await loadSessionUser(db, req, reply, config.COOKIE_SECURE);
+    if (!req.user) throw httpError(401, 'unauthorized', 'Chưa đăng nhập.');
+  });
+
+  // also the frontend's boot-time warm-up for a scaled-to-zero Neon compute
+  app.get('/api/health', async (req, reply) => {
+    try { await db.execute(sql`select 1`); return { ok: true, db: 'up' }; }
+    catch (e) { req.log.error(e); return reply.code(503).send({ ok: false, db: 'down' }); }
+  });
+
+  authRoutes(app, opts.google ?? new Google(config.GOOGLE_CLIENT_ID, config.GOOGLE_CLIENT_SECRET, `${config.APP_ORIGIN}/api/auth/google/callback`));
+  bookRoutes(app);
+  shareRoutes(app);
+  return app;
+}
+export type App = Awaited<ReturnType<typeof buildApp>>;

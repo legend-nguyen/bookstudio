@@ -1,0 +1,87 @@
+// Document model — every field mirrors what legacy reads/writes (templates.js, editor.js, render.js, main.js, chat.js).
+// Optional = legacy reads it with a fallback and the default document may omit it.
+
+export type Anim = 'none' | 'float' | 'wiggle' | 'spin' | 'pulse' | 'bounce';
+export type FontKey = 'display' | 'body' | 'serif' | 'mono' | 'fun';
+export type Align = 'left' | 'center' | 'right';
+
+/** Fields every element has. `x/y` = top-left before rotation (canvas px), `rot` degrees around the centre. */
+export interface ElementBase {
+  id: string; x: number; y: number; w: number; h: number; rot: number; opacity: number; anim: Anim;
+  locked?: boolean; hidden?: boolean;
+  /** Any element may carry a link (main.js linkAt); the editor only exposes it on buttons. */
+  href?: string;
+}
+export interface TextElement extends ElementBase {
+  type: 'text'; text: string; font: FontKey; size: number; weight: number; color: string; align: Align; italic: boolean; lh: number;
+}
+export interface ButtonElement extends ElementBase {
+  type: 'button'; label: string; font: FontKey; size: number; weight: number; bg: string; fg: string; radius: number; borderW: number; href: string;
+  borderC?: string; italic?: boolean;
+}
+export interface ImageElement extends ElementBase {
+  /** `asset:<id>` | `art:<name>` | URL | '' (empty frame). */
+  type: 'image'; src: string; fit: 'cover' | 'contain'; radius: number; borderW: number; borderC: string;
+}
+export interface StickerElement extends ElementBase { type: 'sticker'; shape: string; color: string; color2?: string }
+export interface BubbleElement extends ElementBase {
+  type: 'bubble'; text: string; font: FontKey; size: number; weight: number; bg: string; fg: string; tail: 'left' | 'right' | 'none';
+  italic?: boolean; lh?: number;
+}
+export interface ShapeElement extends ElementBase {
+  type: 'shape'; kind: 'rect' | 'circle' | 'blob'; fill: string; radius: number; stroke: string; strokeW: number;
+}
+export interface TocElement extends ElementBase { type: 'toc'; font: FontKey; size: number; color: string; accent: string }
+export type Element = TextElement | ButtonElement | ImageElement | StickerElement | BubbleElement | ShapeElement | TocElement;
+export type ElementType = Element['type'];
+
+export type Background =
+  | { type: 'preset'; name: string }
+  | { type: 'color'; color: string }
+  | { type: 'gradient'; from: string; to: string; angle: number }
+  | { type: 'image'; src: string; dim: number };
+
+/** Anything renderPage can paint: the cover or an inner page. */
+export interface Surface { id: string; title: string; bg: Background; elements: Element[] }
+export type Cover = Surface;
+export interface Page extends Surface { inToc: boolean; /** "Ẩn trang này khi chia sẻ": left out of the published copy. */ shareHidden?: boolean }
+
+export interface SiteInfo { brand: string; title: string; accent: string; sub: string; cta: string; ctaHref: string }
+export interface BookStyle { cloth: string; spine: string }
+export interface SceneSettings { sunAzimuth: number; sunElevation: number; sunIntensity: number; motes: boolean }
+export type ChatIcon = 'bubble' | 'smile' | 'pinwheel' | 'heart' | 'wave' | 'image';
+export interface ChatConfig {
+  enabled: boolean; icon: ChatIcon; iconImage: string; color: string; title: string; greeting: string;
+  replies: string[]; autoReply: string; side: 'left' | 'right';
+}
+export type ToyProps = Record<string, string | number>;
+/** `ry` in radians; `y` height above the floor; `s` uniform scale. */
+export interface Toy { id: string; type: string; x: number; z: number; y: number; ry: number; s: number; props: ToyProps }
+
+export interface Doc {
+  /** Format marker in legacy (always 1 there); the port increments it on every change. */
+  version: number;
+  theme: string;
+  site: SiteInfo; book: BookStyle; scene: SceneSettings; chat: ChatConfig;
+  cover: Cover; pages: Page[]; toys: Toy[];
+  /** Uploaded images as data URLs, keyed by asset id. Only the DocStore touches this. */
+  assets: Record<string, string>;
+}
+
+export interface DocStore {
+  load(): Promise<Doc | null>;
+  save(doc: Doc): Promise<void>;
+  clear(): Promise<void>;
+  /** Stores an uploaded image, returns `asset:<id>`. Persisted with the next save(). */
+  putAsset(file: Blob): Promise<string>;
+  /** Sync, usable by the canvas renderer. Non-asset refs are returned unchanged. */
+  assetUrl(ref: string): string;
+  /** `asset:<id>` refs of every stored image, oldest first (the editor's "Ảnh của bạn" list). */
+  listAssets(): string[];
+  /** Drops an image from that list (the caller checks the doc no longer uses it). Persisted with the next save(). */
+  removeAsset(ref: string): void;
+  /** The doc as a self-contained JSON file (legacy format: every image inlined in `assets`). */
+  exportDoc(doc: Doc): Promise<Doc>;
+  /** Validates an imported file (throws on a bad one) and adds its images to the store. */
+  importDoc(json: unknown): Promise<Doc>;
+}
