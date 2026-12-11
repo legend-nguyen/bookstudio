@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
-  bigserial, boolean, char, customType, index, integer, jsonb, pgEnum, pgTable, text, timestamp, unique, uuid,
+  bigint, bigserial, boolean, char, check, customType, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uuid,
 } from 'drizzle-orm/pg-core';
 import type { Doc } from '@bs/shared';
 
@@ -72,6 +72,8 @@ export const bookShares = pgTable('book_shares', {
   token: text('token').notNull().unique(),
   enabled: boolean('enabled').notNull().default(false),
   autoUpdate: boolean('auto_update').notNull().default(false),
+  guestbookEnabled: boolean('guestbook_enabled').notNull().default(false),
+  guestbookAutoApprove: boolean('guestbook_auto_approve').notNull().default(false),
   publishedDoc: jsonb('published_doc').$type<Doc>(),
   publishedVersion: integer('published_version'),
   publishedAt: tstz('published_at'),
@@ -79,5 +81,51 @@ export const bookShares = pgTable('book_shares', {
   updatedAt: tstz('updated_at').notNull().defaultNow(),
 });
 
+/* Phase 10a likes: a counter per book and one array per account — never a row per like.
+ * Phase 13a letter counters: changed in the same transaction as every letter write (letters.ts); npm run stats:maintain recounts. */
+export const bookStats = pgTable('book_stats', {
+  bookId: uuid('book_id').primaryKey().references(() => books.id, { onDelete: 'cascade' }),
+  likeCount: integer('like_count').notNull().default(0),
+  messageCount: integer('message_count').notNull().default(0),
+  unreadCount: integer('unread_count').notNull().default(0),
+  pendingCount: integer('pending_count').notNull().default(0),
+  publicCount: integer('public_count').notNull().default(0),
+  updatedAt: tstz('updated_at').notNull().defaultNow(),
+}, t => [
+  check('book_stats_like_count_check', sql`${t.likeCount} >= 0`),
+  check('book_stats_letter_counts_check', sql`${t.messageCount} >= 0 and ${t.unreadCount} >= 0 and ${t.pendingCount} >= 0 and ${t.publicCount} >= 0`),
+]);
+
+/** Kept out of users so the session lookup never loads the array. Ids of deleted books linger until npm run stats:maintain. */
+export const userLikeSets = pgTable('user_like_sets', {
+  userId: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  bookIds: uuid('book_ids').array().notNull().default(sql`'{}'`),
+}, t => [check('user_like_sets_book_ids_check', sql`cardinality(${t.bookIds}) <= 5000`)]);
+
+/* Phase 13a letters & guestbook. 'pending'/'public' only for letters whose sender allowed it. */
+export const bookMessages = pgTable('book_messages', {
+  id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+  bookId: uuid('book_id').notNull().references(() => books.id, { onDelete: 'cascade' }),
+  senderId: uuid('sender_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  body: text('body').notNull(),
+  allowPublic: boolean('allow_public').notNull().default(false),
+  visibility: text('visibility', { enum: ['private', 'pending', 'public'] }).notNull().default('private'),
+  createdAt: createdAt(),
+  readAt: tstz('read_at'),
+}, t => [
+  check('book_messages_body_check', sql`char_length(${t.body}) between 1 and 500`),
+  check('book_messages_visibility_check', sql`${t.visibility} in ('private', 'pending', 'public') and (${t.visibility} = 'private' or ${t.allowPublic})`),
+  index('book_messages_book_created_idx').on(t.bookId, t.createdAt.desc(), t.id.desc()),
+  index('book_messages_public_idx').on(t.bookId, t.createdAt.desc(), t.id.desc()).where(sql`${t.visibility} = 'public'`),
+  index('book_messages_unread_idx').on(t.bookId).where(sql`${t.readAt} is null`),
+  index('book_messages_sender_created_idx').on(t.senderId, t.createdAt.desc()),
+]);
+
+export const userBlocks = pgTable('user_blocks', {
+  ownerId: uuid('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  blockedId: uuid('blocked_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  createdAt: createdAt(),
+}, t => [primaryKey({ columns: [t.ownerId, t.blockedId] })]);
+
 /** Every table, children first — used by tests to TRUNCATE. */
-export const ALL_TABLES = ['book_shares', 'asset_blobs', 'assets', 'book_revisions', 'books', 'sessions', 'users'] as const;
+export const ALL_TABLES = ['book_messages', 'user_blocks', 'book_stats', 'user_like_sets', 'book_shares', 'asset_blobs', 'assets', 'book_revisions', 'books', 'sessions', 'users'] as const;

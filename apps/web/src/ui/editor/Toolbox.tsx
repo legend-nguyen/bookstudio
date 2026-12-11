@@ -4,7 +4,7 @@ import { PX, PY } from '@bs/shared';
 import type { AddSpec } from '../../core/editing/controller';
 import { mkCanvas, type Ctx2D } from '../../core/canvas';
 import { renderPage } from '../../core/render';
-import { ELEMENT_TYPES, newPage, TEMPLATES, type ElementKind } from '../../core/templates';
+import { ELEMENT_TYPES, newPage, themeTemplates, type ElementKind } from '../../core/templates';
 import type { Theme } from '../../themes/types';
 import { useDoc, useEngine } from '../engineContext';
 import { clickable, useCtl } from './fields';
@@ -55,7 +55,7 @@ export function Toolbox() {
         {assets.length > 0 && <div className="grid" style={{ marginTop: 8 }}>{assets.map(ref => <Tile key={ref} spec={{ kind: 'image', o: { src: ref } }} label="Ảnh" extra="mini">
           <img src={store.assetUrl(ref)} alt="" />
           <button className="del" title="Xoá ảnh" aria-label="Xoá ảnh" draggable={false} onKeyDown={e => e.stopPropagation()}
-            onClick={e => { e.stopPropagation(); if (ctl.removeAsset(ref)) done(1, 'Đã xoá ảnh 🗑'); }}>✕</button>
+            onClick={e => { e.stopPropagation(); void ctl.removeAsset(ref).then(ok => { if (ok) done(1, 'Đã xoá ảnh 🗑'); }); }}>✕</button>
         </Tile>)}</div>}
       </div>
       <div className="sec"><h3>Tranh động <small>chạy khi di chuột</small></h3><div className="grid g2">
@@ -67,7 +67,7 @@ export function Toolbox() {
           <img src={stickerThumb(th, k)} alt="" style={{ height: 40, objectFit: 'contain' }} /></Tile>)}
       </div></div>
       <div className="sec"><h3>Thêm trang theo mẫu</h3><div className="grid g2">
-        {TEMPLATES.map(tp => <div key={tp.key} className="tile mini" style={{ cursor: 'pointer' }} {...clickable(() => ctl.addPage(tp.key))}><img src={tplThumb(tp.key)} alt="" /><span>{tp.label}</span></div>)}
+        {themeTemplates(th).map(tp => <div key={tp.key} className="tile mini" style={{ cursor: 'pointer' }} {...clickable(() => ctl.addPage(tp.key))}><img src={tplThumb(tp.key)} alt="" /><span>{tp.label}</span></div>)}
       </div><p className="note">Trang mới được chèn ngay sau trang đang mở.</p></div>
     </aside>
   );

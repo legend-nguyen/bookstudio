@@ -10,3 +10,8 @@ export const CAMERA_FOV = 35, CAMERA_NEAR = 0.05, CAMERA_FAR = 60;
 export const CAMERA_UP = [0, 0, -1] as const;
 /** Renderer (legacy main.js): max pixel ratio, ACES filmic exposure; PCF soft shadows on. */
 export const MAX_PIXEL_RATIO = 2, TONE_MAPPING_EXPOSURE = 1.05;
+/** The website's own brand (nav logo, tab title). Fixed in code: doc.site.brand is ignored so no edit, import,
+ *  template or theme switch can change it. */
+export const SITE_BRAND = 'LLStudio';
+/** Default doc.chat.placeholder (the visitor's empty letter box). */
+export const CHAT_PLACEHOLDER = 'Viết lời nhắn…';

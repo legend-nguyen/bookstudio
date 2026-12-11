@@ -1,10 +1,11 @@
-import { ASSET_REF, DATA_URL, DocSchema, mapStrings, type Doc } from '@bs/shared';
+import { ASSET_REF, DATA_URL, DocSchema, letterRefs, mapStrings, withoutLetters, type Doc } from '@bs/shared';
 import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import type { App } from './app';
 import { MAX_IMAGE, pgAssetStorage, storeAsset } from './assets';
 import type { Db, Tx } from './db';
-import { assets, bookRevisions, books, bookShares } from './db/schema';
+import { assets, bookMessages, bookRevisions, books, bookShares, bookStats } from './db/schema';
 import { httpError } from './errors';
 import { publish } from './shares';
 
@@ -40,6 +41,29 @@ export const meta = (doc: Doc) => ({ title: doc.cover.title || doc.site.title, t
 const prune = (t: Tx, bookId: string) => t.execute(sql`delete from ${bookRevisions} where book_id = ${bookId} and id not in
   (select id from ${bookRevisions} where book_id = ${bookId} order by created_at desc, id desc limit ${KEEP_REVISIONS})`);
 
+/** Writes the next version of a locked book: an 'autosave' revision at most every 5 minutes, republished if the share auto-updates. */
+export async function saveDoc(t: Tx, bookId: string, version: number, doc: Doc) {
+  const [b] = await t.update(books).set({ doc, ...meta(doc), version: version + 1, updatedAt: sql`now()` })
+    .where(eq(books.id, bookId)).returning({ version: books.version, updatedAt: books.updatedAt });
+  const recent = await t.select({ id: bookRevisions.id }).from(bookRevisions)
+    .where(and(eq(bookRevisions.bookId, bookId), gt(bookRevisions.createdAt, sql`now() - interval '5 minutes'`))).limit(1);
+  if (!recent.length) {
+    await t.insert(bookRevisions).values({ bookId, version: b!.version, doc, reason: 'autosave' });
+    await prune(t, bookId);
+  }
+  await publish(t, bookId, doc, b!.version, true);
+  return b!;
+}
+
+/** Letters the doc shows that are not letters of this book with allowPublic (deleted, foreign, private or malformed). */
+async function badLetterRefs(t: Tx, bookId: string, doc: Doc) {
+  const refs = letterRefs(doc), ids = [...refs].filter(r => /^\d{1,15}$/.test(r)).map(Number);
+  const ok = ids.length ? await t.select({ id: bookMessages.id }).from(bookMessages)
+    .where(and(eq(bookMessages.bookId, bookId), eq(bookMessages.allowPublic, true), inArray(bookMessages.id, ids))) : [];
+  for (const { id } of ok) refs.delete(String(id));
+  return refs;
+}
+
 function decodeDataUrl(s: string): Buffer {
   const m = /^data:[^,]*?(;base64)?,(.*)$/s.exec(s);
   if (!m) throw httpError(400, 'bad_doc', 'data: URL không hợp lệ.');
@@ -56,21 +80,26 @@ export function bookRoutes(app: App) {
   const { db, tx } = app;
   const auth = { onRequest: app.requireUser }; // before the body is read: anonymous uploads never get parsed
   const docLimit = { ...auth, bodyLimit: MAX_DOC + 64 * 1024 };
-  const create = (ownerId: string, doc: Doc, reason?: 'import') => tx(async t => {
+  const create = (ownerId: string, src: Doc, reason?: 'import') => tx(async t => {
+    const doc = withoutLetters(src, letterRefs(src)) ?? src; // a new book has no letters yet
     const [b] = await t.insert(books).values({ ownerId, doc, ...meta(doc) }).returning({ id: books.id, version: books.version });
+    await t.insert(bookStats).values({ bookId: b!.id });
     if (reason) await t.insert(bookRevisions).values({ bookId: b!.id, version: b!.version, doc, reason });
     return { id: b!.id };
   });
 
-  app.get('/api/books', auth, async req => db.select({ id: books.id, title: books.title, themeKey: books.themeKey, version: books.version, updatedAt: books.updatedAt, shared: sql<boolean>`coalesce(${bookShares.enabled}, false)` })
-    .from(books).leftJoin(bookShares, eq(bookShares.bookId, books.id)).where(and(eq(books.ownerId, req.user!.id), isNull(books.deletedAt))).orderBy(desc(books.updatedAt)));
+  const stat = (c: AnyPgColumn) => sql<number>`coalesce(${c}, 0)`.mapWith(Number);
+  const counts = { likeCount: stat(bookStats.likeCount), unreadCount: stat(bookStats.unreadCount), pendingCount: stat(bookStats.pendingCount) };
+  app.get('/api/books', auth, async req => db.select({ id: books.id, title: books.title, themeKey: books.themeKey, version: books.version, updatedAt: books.updatedAt, shared: sql<boolean>`coalesce(${bookShares.enabled}, false)`, ...counts })
+    .from(books).leftJoin(bookShares, eq(bookShares.bookId, books.id)).leftJoin(bookStats, eq(bookStats.bookId, books.id)).where(and(eq(books.ownerId, req.user!.id), isNull(books.deletedAt))).orderBy(desc(books.updatedAt)));
 
   // the client sends the theme's default doc: defaultDoc() lives with the themes in apps/web
   app.post('/api/books', { ...docLimit, schema: { body: DocBody } }, async (req, reply) =>
     reply.code(201).send(await create(req.user!.id, await storableDoc(db, req.user!.id, req.body.doc))));
 
   app.get('/api/books/:id', { ...auth, schema: { params: Params } }, async req => {
-    const [b] = await db.select({ id: books.id, version: books.version, doc: books.doc, updatedAt: books.updatedAt }).from(books).where(owned(req.user!.id, req.params.id));
+    const [b] = await db.select({ id: books.id, version: books.version, doc: books.doc, updatedAt: books.updatedAt, ...counts })
+      .from(books).leftJoin(bookStats, eq(bookStats.bookId, books.id)).where(owned(req.user!.id, req.params.id));
     if (!b) throw notFound();
     return b;
   });
@@ -83,16 +112,9 @@ export function bookRoutes(app: App) {
       const [cur] = await t.select().from(books).where(where).for('update');
       if (!cur) throw notFound();
       if (cur.version !== ifMatch) return { conflict: { version: cur.version, doc: cur.doc, updatedAt: cur.updatedAt } };
-      const [b] = await t.update(books).set({ doc, ...meta(doc), version: cur.version + 1, updatedAt: sql`now()` })
-        .where(eq(books.id, cur.id)).returning({ version: books.version, updatedAt: books.updatedAt });
-      const recent = await t.select({ id: bookRevisions.id }).from(bookRevisions)
-        .where(and(eq(bookRevisions.bookId, cur.id), gt(bookRevisions.createdAt, sql`now() - interval '5 minutes'`))).limit(1);
-      if (!recent.length) {
-        await t.insert(bookRevisions).values({ bookId: cur.id, version: b!.version, doc, reason: 'autosave' });
-        await prune(t, cur.id);
-      }
-      await publish(t, cur.id, doc, b!.version, true);
-      return { saved: b! };
+      // under the book lock: a letter deleted meanwhile is either rejected here or stripped after this commits
+      if ((await badLetterRefs(t, cur.id, doc)).size) throw httpError(400, 'bad_msg_ref', 'Sách tham chiếu tới thư không tồn tại hoặc không được phép công khai.');
+      return { saved: await saveDoc(t, cur.id, cur.version, doc) };
     });
     return r.conflict ? reply.code(409).send(r.conflict) : r.saved;
   });
@@ -130,11 +152,12 @@ export function bookRoutes(app: App) {
       const [cur] = await t.select().from(books).where(where).for('update');
       const [rev] = cur ? await t.select().from(bookRevisions).where(and(eq(bookRevisions.id, revId), eq(bookRevisions.bookId, cur.id))) : [];
       if (!cur || !rev) throw notFound();
+      const doc = withoutLetters(rev.doc, await badLetterRefs(t, cur.id, rev.doc)) ?? rev.doc; // deleted letters stay deleted
       await t.insert(bookRevisions).values({ bookId: cur.id, version: cur.version, doc: cur.doc, reason: 'restore' });
-      const [b] = await t.update(books).set({ doc: rev.doc, ...meta(rev.doc), version: cur.version + 1, updatedAt: sql`now()` })
+      const [b] = await t.update(books).set({ doc, ...meta(doc), version: cur.version + 1, updatedAt: sql`now()` })
         .where(eq(books.id, cur.id)).returning({ id: books.id, version: books.version, doc: books.doc, updatedAt: books.updatedAt });
       await prune(t, cur.id);
-      await publish(t, cur.id, rev.doc, b!.version, true);
+      await publish(t, cur.id, doc, b!.version, true);
       return b!;
     });
   });

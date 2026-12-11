@@ -1,0 +1,36 @@
+// Site dialogs: the shared <Dialog> frame and <AskHost>, which shows ask()/askText() from ./ask.
+import { useEffect, useState, type ReactNode } from 'react';
+import { onAsk, type Ask } from './ask';
+
+export function Dialog({ title, onClose, children }: { title: string; onClose?: () => void; children: ReactNode }) {
+  return (
+    <div className="dlg-bg" onClick={e => { if (e.target === e.currentTarget) onClose?.(); }}>
+      <div className="dlg" role="dialog" aria-modal="true" aria-label={title}>
+        <h3>{title}{onClose && <button className="ib" aria-label="Đóng" onClick={onClose}>✕</button>}</h3>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** Mounted once in App; shows one ask at a time (a newer ask cancels the open one). */
+export function AskHost() {
+  const [a, setA] = useState<Ask | null>(null), [v, setV] = useState('');
+  useEffect(() => onAsk(n => { setV(n.value ?? ''); setA(p => { p?.done(null); return n; }); }), []);
+  if (!a) return null;
+  const end = (r: string | null) => { a.done(r); setA(null); };
+  return (
+    // stopPropagation: keep Delete / Ctrl+Z / arrows away from the window-level editor shortcuts while asking
+    <div onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') end(null); }}>
+      <Dialog title={a.value === undefined ? 'Xác nhận' : a.text} onClose={() => end(null)}>
+        <form onSubmit={e => { e.preventDefault(); end(v); }}>
+          {a.value === undefined ? <p>{a.text}</p> : <input className="dlg-in" autoFocus value={v} onChange={e => setV(e.target.value)} aria-label={a.text} />}
+          <div className="btns" style={{ marginTop: 14 }}>
+            <button type="button" className="btn" onClick={() => end(null)}>Huỷ</button>
+            <button type="submit" className="btn pri" autoFocus={a.value === undefined}>{a.ok}</button>
+          </div>
+        </form>
+      </Dialog>
+    </div>
+  );
+}

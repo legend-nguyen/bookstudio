@@ -2,7 +2,7 @@
 // `bind(obj, 'bg.color', onSet)` makes one from a typed dot path. Inputs are uncontrolled: live on 'input',
 // commit on native 'change', and re-synced from the data on every render and on controller.onLive (drag, nudge,
 // inline typing) unless focused — so per-move values never go through React state.
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { EditorController } from '../../core/editing/controller';
 
 export const CtlContext = createContext<EditorController | null>(null);
@@ -67,6 +67,36 @@ export function NumberField({ label, b, min, max, step = 1, def = 0, kind = 'ran
   const ref = useNative<HTMLInputElement>(show, (raw, live) => { const v = parseFloat(raw) || 0; if (out.current) out.current.textContent = r1(v) + unit; b.set(v, live); });
   if (kind === 'number') return <label>{label}<input ref={ref} type="number" step={step} /></label>;
   return <Row label={label}><input ref={ref} type="range" min={min} max={max} step={step} /><output ref={out} /></Row>;
+}
+
+/** Cover-fit framing: the whole image with a bright window the shape of the frame (aspect `ar` = w / h); dragging it (or the
+ *  arrow keys) picks which part shows. Only the overflowing axis can move; nothing renders when the image fits exactly. */
+export function CropField({ src, ar, bx, by }: { src: string; ar: number; bx: Binding<number | undefined>; by: Binding<number | undefined> }) {
+  const [nat, setNat] = useState<{ src: string; w: number; h: number } | null>(null), win = useRef<HTMLDivElement>(null);
+  useEffect(() => { const im = new Image(); im.onload = () => setNat({ src, w: im.naturalWidth, h: im.naturalHeight }); im.src = src; return () => { im.onload = null; }; }, [src]);
+  const n = nat?.src === src ? nat : null, s = n ? Math.min(232 / n.w, 160 / n.h) : 0, dw = n ? n.w * s : 0, dh = n ? n.h * s : 0;
+  const ww = Math.min(dw, dh * ar), wh = Math.min(dh, dw / ar), horiz = dw - ww > dh - wh, room = horiz ? dw - ww : dh - wh, b = horiz ? bx : by;
+  if (!n || room < 2) return null;
+  const tf = (v: number) => (horiz ? 'translateX(' : 'translateY(') + v * room + 'px)', v0 = b.get() ?? .5;
+  const set = (v: number, live: boolean) => { v = Math.round(Math.min(1, Math.max(0, v)) * 1000) / 1000; if (win.current) win.current.style.transform = tf(v); b.set(v, live); return v; };
+  const down = (e: React.PointerEvent<HTMLDivElement>) => {
+    const t = e.currentTarget, c0 = horiz ? e.clientX : e.clientY, start = b.get() ?? .5; let v = start;
+    t.setPointerCapture(e.pointerId);
+    const mv = (ev: PointerEvent) => { v = set(start + ((horiz ? ev.clientX : ev.clientY) - c0) / room, true); };
+    const up = () => { t.removeEventListener('pointermove', mv); t.removeEventListener('pointerup', up); t.removeEventListener('pointercancel', up); if (v !== start) set(v, false); };
+    t.addEventListener('pointermove', mv); t.addEventListener('pointerup', up); t.addEventListener('pointercancel', up);
+  };
+  const key = (e: React.KeyboardEvent) => {
+    const d = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key]; if (!d) return;
+    e.preventDefault(); e.stopPropagation(); set((b.get() ?? .5) + d * .05, false);
+  };
+  return <Row label="Vị trí ảnh" col>
+    <div className="crop" style={{ width: dw, height: dh, backgroundImage: `url(${JSON.stringify(src)})` }}>
+      <div ref={win} className="crop-win" role="slider" tabIndex={0} aria-label={horiz ? 'Vị trí ảnh theo chiều ngang' : 'Vị trí ảnh theo chiều dọc'} aria-orientation={horiz ? 'horizontal' : 'vertical'}
+        aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(v0 * 100)} style={{ width: ww, height: wh, transform: tf(v0) }} onPointerDown={down} onKeyDown={key} />
+    </div>
+    <small className="crop-hint">Kéo khung sáng {horiz ? 'sang trái / phải' : 'lên / xuống'} để chọn phần ảnh hiện trên trang</small>
+  </Row>;
 }
 
 /** <select>, or `seg` = the legacy segmented buttons (click commits). */

@@ -7,7 +7,9 @@ import type { App } from './app';
 import { pgAssetStorage } from './assets';
 import { meta, notFound, owned, Params, UUID } from './books';
 import type { Tx } from './db';
-import { assets, bookShares, books } from './db/schema';
+import { assets, bookShares, bookStats, books } from './db/schema';
+import { letterRoutes } from './letters';
+import { likeRoutes } from './likes/likes';
 
 const TOKEN = /^[\w-]{16,64}$/;
 const newToken = () => randomBytes(16).toString('base64url');
@@ -32,6 +34,7 @@ export function shareRoutes(app: App) {
       enabled: !!s?.enabled, url: s ? `${config.APP_ORIGIN}/s/${s.token}` : null, autoUpdate: !!s?.autoUpdate,
       publishedVersion: s?.publishedVersion ?? null, publishedAt: s?.publishedAt ?? null,
       hasUnpublishedChanges: !!s && r.version > (s.publishedVersion ?? 0),
+      guestbookEnabled: !!s?.guestbookEnabled, guestbookAutoApprove: !!s?.guestbookAutoApprove,
     };
   }
   /** Locks the owned book; the share row may not exist yet. */
@@ -45,13 +48,17 @@ export function shareRoutes(app: App) {
   app.get('/api/books/:id/share', { ...auth, schema: { params: Params } }, req => state(req.user!.id, req.params.id));
 
   app.put('/api/books/:id/share', {
-    ...auth, schema: { params: Params, body: z.object({ enabled: z.boolean().optional(), autoUpdate: z.boolean().optional() }) },
+    ...auth, schema: {
+      params: Params,
+      body: z.object({ enabled: z.boolean().optional(), autoUpdate: z.boolean().optional(), guestbookEnabled: z.boolean().optional(), guestbookAutoApprove: z.boolean().optional() }),
+    },
   }, async req => {
-    const { enabled, autoUpdate } = req.body;
+    const { enabled, autoUpdate, guestbookEnabled, guestbookAutoApprove } = req.body;
     await tx(async t => {
       const { b, s } = await lock(t, req.user!.id, req.params.id);
-      if (!s) await t.insert(bookShares).values({ bookId: b.id, token: newToken(), enabled: !!enabled, autoUpdate: !!autoUpdate });
-      else await t.update(bookShares).set({ enabled, autoUpdate, updatedAt: sql`now()` }).where(eq(bookShares.bookId, b.id));
+      const flags = { autoUpdate, guestbookEnabled, guestbookAutoApprove };
+      if (!s) await t.insert(bookShares).values({ bookId: b.id, token: newToken(), enabled: !!enabled, ...flags });
+      else await t.update(bookShares).set({ enabled, ...flags, updatedAt: sql`now()` }).where(eq(bookShares.bookId, b.id));
       // first enable publishes; so does switching auto-update on (the share is then current)
       if ((enabled && !s?.publishedDoc) || (autoUpdate && !s?.autoUpdate)) await publish(t, b.id, b.doc, b.version);
     });
@@ -82,13 +89,19 @@ export function shareRoutes(app: App) {
     return and(eq(bookShares.token, token), eq(bookShares.enabled, true), isNotNull(bookShares.publishedDoc), isNull(books.deletedAt));
   };
   const TokenParams = z.object({ token: z.string() });
+  const likes = likeRoutes(app, live);
+  letterRoutes(app, live);
 
   app.get('/api/s/:token', { config: publicLimit(60), schema: { params: TokenParams } }, async (req, reply) => {
     reply.header('X-Robots-Tag', 'noindex').header('Cache-Control', 'no-store');
-    const [s] = await db.select({ doc: bookShares.publishedDoc, publishedAt: bookShares.publishedAt })
-      .from(bookShares).innerJoin(books, eq(books.id, bookShares.bookId)).where(live(req.params.token));
+    const { user, jar } = await likes.visitor(req, reply);
+    const [s] = await db.select({
+      doc: bookShares.publishedDoc, publishedAt: bookShares.publishedAt, ...likes.columns(user),
+      guestbookEnabled: bookShares.guestbookEnabled, publicCount: sql<number>`coalesce(${bookStats.publicCount}, 0)`.mapWith(Number),
+    })
+      .from(bookShares).innerJoin(books, eq(books.id, bookShares.bookId)).leftJoin(bookStats, eq(bookStats.bookId, books.id)).where(live(req.params.token));
     if (!s?.doc) throw notFound();
-    return { ...meta(s.doc), doc: s.doc, publishedAt: s.publishedAt };
+    return { ...meta(s.doc), doc: s.doc, publishedAt: s.publishedAt, like: likes.view(user, jar, s), mailbox: { guestbookEnabled: s.guestbookEnabled, publicCount: s.publicCount } };
   });
 
   app.get('/api/s/:token/assets/:assetId', { config: publicLimit(600), schema: { params: TokenParams.extend({ assetId: z.string() }) } }, async (req, reply) => {

@@ -185,7 +185,8 @@ export class Book {
     const open = this.turns[0]!.theta / Math.PI;
     this.tilt += ((flat ? 0 : .12) - this.tilt) * (1 - Math.exp(-dt * 5));
     this.group.position.x = -CW / 2 * (1 - open) * .98; this.group.rotation.y = this.tilt * (1 - open);
-    this.spine.scale.y = lerp(this.coverP + CT, this.pageTop0, open); this.spine.position.y = this.spine.scale.y / 2;
+    // closed: spine top sits just under the cover's top face — coplanar faces z-fight (edge flicker)
+    this.spine.scale.y = lerp(this.coverP + CT - .002, this.pageTop0, open); this.spine.position.y = this.spine.scale.y / 2;
     this.group.updateMatrixWorld(true);
   }
 

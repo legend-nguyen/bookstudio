@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   CAMERA_FAR, CAMERA_FOV, CAMERA_NEAR, CAMERA_UP, CH, COVER_H, CW, MAX_PIXEL_RATIO, PH, PW, PX, PY, TONE_MAPPING_EXPOSURE,
-  History, clamp, hitTest, parseDoc, type Doc, type DocSnapshot, type DocStore,
+  History, clamp, hasTokens, hitTest, parseDoc, type Doc, type DocSnapshot, type DocStore,
 } from '@bs/shared';
 import { Book, type PickResult, type Turn } from './book';
 import { ToyManager } from './toys';
@@ -45,7 +45,7 @@ export class Engine {
 
   private pmrem: THREE.PMREMGenerator; private envRT: THREE.WebGLRenderTarget;
   private listeners = new Map<keyof EngineEvents, Set<Listener>>();
-  private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  private saveTimer: ReturnType<typeof setTimeout> | undefined; private midnight: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
   private camPos = new THREE.Vector3(); private camLook = new THREE.Vector3();
   private tPos = new THREE.Vector3(); private tLook = new THREE.Vector3();
@@ -53,6 +53,7 @@ export class Engine {
   readonly ray = new THREE.Raycaster();
   private drag: { t: Turn; idx: number; x: number; th0: number; moved: boolean } | null = null;
   private down: [number, number] | null = null; private hoverToy: string | null = null;
+  private zoom = 1; private pts = new Map<number, [number, number]>(); private pinch = 0; // overview zoom: wheel / pinch / + − 0 in view mode
   private siteBack = 0; private siteRev = 0;
   private stages = new Map<string, { el: HTMLElement; surf: HTMLElement }>();
 
@@ -97,7 +98,7 @@ export class Engine {
     document.fonts.addEventListener('loadingdone', this.repaintAll);
     const c = this.canvas;
     c.addEventListener('pointerdown', this.onDown); c.addEventListener('pointermove', this.onMove);
-    c.addEventListener('pointerleave', this.onLeave); c.addEventListener('pointerup', this.onUp);
+    c.addEventListener('pointerleave', this.onLeave); c.addEventListener('pointerup', this.onUp); c.addEventListener('wheel', this.onWheel, { passive: false });
     addEventListener('keydown', this.onKey); addEventListener('resize', this.onResize);
     addEventListener('dragover', this.onWinDragOver); addEventListener('drop', this.onWinDrop);
     if (import.meta.env.DEV) window.__app = this; // handy for debugging in the console
@@ -105,6 +106,7 @@ export class Engine {
     this.cameraTarget(); this.camPos.copy(this.tPos).add(new THREE.Vector3(0, 1.2, 1)); this.camLook.copy(this.tLook);
     this.emit('docVersion', this.doc.version); this.emit('spread', this.book.spread);
     if (this.readOnly) this.emit('saveStatus', 'error');
+    this.armMidnight();
     return new Promise(res => this.startLoop(res));
   }
 
@@ -112,10 +114,10 @@ export class Engine {
     if (this.disposed) return;
     this.disposed = true;
     if (this.saveTimer !== undefined) { clearTimeout(this.saveTimer); this.save(); } // don't drop a pending save (HMR / unmount)
-    this.renderer.setAnimationLoop(null);
+    this.renderer.setAnimationLoop(null); clearTimeout(this.midnight);
     const c = this.canvas;
     c.removeEventListener('pointerdown', this.onDown); c.removeEventListener('pointermove', this.onMove);
-    c.removeEventListener('pointerleave', this.onLeave); c.removeEventListener('pointerup', this.onUp);
+    c.removeEventListener('pointerleave', this.onLeave); c.removeEventListener('pointerup', this.onUp); c.removeEventListener('wheel', this.onWheel);
     removeEventListener('keydown', this.onKey); removeEventListener('resize', this.onResize);
     removeEventListener('dragover', this.onWinDragOver); removeEventListener('drop', this.onWinDrop);
     document.fonts.removeEventListener('loadingdone', this.repaintAll);
@@ -154,6 +156,15 @@ export class Engine {
   // repaint page(s) after data change; per-frame safe (no React update)
   markDirty(id?: string | null) { if (id) this.book.markDirty(id); else this.book.markAll(); }
   private repaintAll = () => { this.book.markAll(); };
+  /** Day-counter tokens ({ngày:…}) change at local midnight: repaint only the surfaces holding one, then re-arm. */
+  private armMidnight() {
+    const now = new Date(), next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    this.midnight = setTimeout(() => {
+      for (const s of [this.doc.cover, ...this.doc.pages])
+        if (s.elements.some(e => hasTokens(e.type === 'button' ? e.label : e.type === 'text' || e.type === 'bubble' ? e.text : ''))) this.book.markDirty(s.id);
+      this.armMidnight();
+    }, next.getTime() - now.getTime() + 500);
+  }
   rebuildBook() { this.book.build(this.doc, this.theme); this.emit('spread', this.book.spread); }
   applyScene() { const s = this.doc.scene; this.env?.setSun(s.sunAzimuth, s.sunElevation, s.sunIntensity); }
   applySite() { this.emit('site', ++this.siteRev); }
@@ -166,13 +177,21 @@ export class Engine {
     this.emit('docVersion', this.doc.version); this.emit('spread', this.book.spread);
   }
   // pages stay; the room's toys and the book cloth/spine take the new theme's defaults (old toy types don't exist there)
-  setTheme(key: string) { const th = getTheme(key), d = th.defaultDoc(th); this.doc.theme = th.key; this.doc.toys = d.toys; this.doc.book = d.book; this.switchTheme(th); this.applyScene(); }
+  setTheme(key: string) {
+    const th = getTheme(key), d = th.defaultDoc(th), { site, chat } = this.doc;
+    this.doc.theme = th.key; this.doc.toys = d.toys; this.doc.book = d.book;
+    // the hero headline and chat copy follow the theme; pages, brand, links and chat settings are kept
+    site.title = d.site.title; site.accent = d.site.accent;
+    Object.assign(chat, { title: d.chat.title, greeting: d.chat.greeting, replies: [...d.chat.replies], autoReply: d.chat.autoReply });
+    this.switchTheme(th); this.applyScene(); this.applySite();
+  }
   private switchTheme(th: Theme) {
-    this.theme = th;
+    this.theme = th; this.zoom = 1;
     this.env?.dispose(); this.env = th.buildEnvironment(this.scene, this.renderer);
     const ui = th.ui, r = document.documentElement.style;
     r.setProperty('--accent', ui.accent); r.setProperty('--accent-ink', ui.accentInk); r.setProperty('--glass', ui.glass); r.setProperty('--ink', ui.ink);
-    r.setProperty('--wood', th.palette.wood);
+    r.setProperty('--wood', ui.bg);
+    try { localStorage.setItem('bs:themeVars', r.cssText); } catch { /* storage off: F5 shows the default colours */ } // index.html re-applies these before first paint
     this.book.build(this.doc, th); this.toys.build(this.doc.toys, th);
   }
 
@@ -272,7 +291,7 @@ export class Engine {
       return;
     }
     if (book.spread <= 0) {
-      const d = Math.max(7.2, 3.9 / tanX * .78), el = THREE.MathUtils.degToRad(cam.overviewEl || 56);
+      const d = Math.max(7.2, 3.9 / tanX * .78) / (editing ? 1 : this.zoom), el = THREE.MathUtils.degToRad(cam.overviewEl || 56);
       tLook.set(.25, 0, -.45); tPos.set(tLook.x + .2, Math.sin(el) * d, tLook.z + Math.cos(el) * d);
     } else {
       const d = Math.max(3.5 / (2 * tanX), 1.3 / (2 * tanY)) * 1.16, el = THREE.MathUtils.degToRad(cam.openEl || 70);
@@ -303,6 +322,8 @@ export class Engine {
     // edit mode: a click on the canvas (outside the page stages) deselects
     if (this.mode !== 'view') { if (this.tab === 'page' && this.sel.id) this.setSelection(this.sel.surf, null); return; }
     const book = this.book;
+    this.pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (this.pts.size === 2 && this.canZoom()) { this.pinch = this.pinchDist(); this.down = null; this.drag = null; return; } // second finger: pinch, no click
     this.setNdc(e); this.down = [e.clientX, e.clientY];
     const p = book.pick(this.ray);
     if (p && p.surfId && p.surfId !== 'cover' && book.spread > 0) {
@@ -313,6 +334,8 @@ export class Engine {
   };
   private onMove = (e: PointerEvent) => {
     if (this.mode !== 'view') return;
+    if (this.pts.has(e.pointerId)) this.pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (this.pinch) { const d = this.pinchDist(); this.zoomBy(d / this.pinch); this.pinch = d; return; }
     this.setNdc(e); this.mouse.set(this.ndc.x, -this.ndc.y);
     const drag = this.drag;
     if (drag) {
@@ -327,8 +350,9 @@ export class Engine {
     this.hoverToy = toy;
     this.canvas.style.cursor = this.linkAt(p) || p || toy ? 'pointer' : 'default';
   };
-  private onLeave = () => { this.book.hovered = null; this.mouse.set(0, 0); };
+  private onLeave = () => { this.book.hovered = null; this.mouse.set(0, 0); this.pts.clear(); this.pinch = 0; };
   private onUp = (e: PointerEvent) => {
+    this.pts.delete(e.pointerId); if (this.pts.size < 2) this.pinch = 0;
     if (this.mode !== 'view') return;
     const { book, drag, down } = this;
     if (drag && drag.moved) {
@@ -349,7 +373,17 @@ export class Engine {
     if (e.key === 'ArrowRight') this.goTo(this.book.spread + 1);
     if (e.key === 'ArrowLeft') this.goTo(this.book.spread - 1);
     if (e.key === 'Escape') this.goTo(0);
+    if (e.key === '+' || e.key === '=') this.zoomBy(1.15);
+    if (e.key === '-') this.zoomBy(1 / 1.15);
+    if (e.key === '0') this.zoomBy(1 / this.zoom);
   };
+  private onWheel = (e: WheelEvent) => {
+    if (this.mode !== 'view' || !this.canZoom()) return;
+    e.preventDefault(); this.zoomBy(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 33 : 1) * .0015));
+  };
+  private canZoom() { return this.book.spread <= 0; }
+  private zoomBy(f: number) { if (this.canZoom()) this.zoom = clamp(this.zoom * f, .7, 2.5); }
+  private pinchDist() { const [a, b] = [...this.pts.values()]; return a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) || 1 : 1; }
   // never let the browser navigate away when a file misses the drop zone
   private onWinDragOver = (e: DragEvent) => { e.preventDefault(); };
   private onWinDrop = (e: DragEvent) => {

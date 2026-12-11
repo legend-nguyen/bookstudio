@@ -1,24 +1,25 @@
 // Public site chrome: nav, hero, page HUD, edit button, loader.
+import { SITE_BRAND } from '@bs/shared';
 import { useEffect } from 'react';
 import { SharedDocStore } from '../store/SharedDocStore';
-import { AccountMenu } from './Account';
+import { AccountMenu, ShareButton } from './Account';
 import { useAccount } from './auth';
 import { LogoMark } from './LogoMark';
 import { useDoc, useEngine, useSiteDoc } from './engineContext';
 import { useUi } from './store';
 
 export function SiteNav() {
-  const engine = useEngine(), s = useSiteDoc().site, ll = s.brand.startsWith('LL');
-  useEffect(() => { document.title = `${s.brand} — ${s.title} ${s.accent}`; });
+  const engine = useEngine(), s = useSiteDoc().site, brand = SITE_BRAND, ll = brand.startsWith('LL');
+  useEffect(() => { document.title = `${brand} — ${s.title} ${s.accent}`; });
   return (
     <header className="nav" id="nav">
       {/* brand starting with "LL": the mark itself spells LL, followed by the rest ("Studio") — no doubled LL */}
-      <a className={'logo' + (ll ? ' ll' : '')} href="#" id="home" aria-label={s.brand} onClick={e => { e.preventDefault(); if (engine.mode === 'view') engine.goTo(0); }}>
+      <a className={'logo' + (ll ? ' ll' : '')} href="#" id="home" aria-label={brand} onClick={e => { e.preventDefault(); if (engine.mode === 'view') engine.goTo(0); }}>
         {!ll && <LogoMark />}
-        <span id="brand">{ll && <LogoMark tight />}{ll ? s.brand.slice(2) : s.brand}</span>
+        <span id="brand">{ll && <LogoMark tight />}{ll ? brand.slice(2) : brand}</span>
       </a>
       <div className="nav-r">
-      {!useShared() && <AccountMenu />}
+      {!useShared() && <><ShareButton /><AccountMenu /></>}
       </div>
     </header>
   );
@@ -29,7 +30,6 @@ export function Hero() {
   const hide = useUi(u => u.spread > 0 && !(u.mode === 'edit' && u.tab === 'site'));
   return (
     <section className={'hero' + (hide ? ' hide' : '')} id="hero">
-      <span className="eyebrow"><i />Sách tranh 3D</span>
       <h1 id="heroTitle">{s.title}<br /><em>{s.accent}</em></h1>
       <p id="heroSub">{s.sub}</p>
     </section>

@@ -12,7 +12,8 @@ const sea: Theme = {
   key: 'sea', name: 'Du lịch biển', tagline: 'Bãi cát, sóng vỗ, vỏ sò, phao bơi',
   preview: ['#f3dcae', '#29b6d8', '#ff7a59', '#ffffff'],
   palette: P, swatches: SWATCHES,
-  ui: { accent: '#ff7a59', accentInk: '#ffffff', glass: 'rgba(255,250,240,.92)', ink: '#12384a' },
+  ui: { accent: '#ff7a59', accentInk: '#ffffff', glass: 'rgba(255,250,240,.92)', ink: '#12384a', bg: '#0f6f8f',
+    mailbox: { paper: 'sand', cardBg: '#fffdf6', cardBorder: '#d9c9a3', accent: '#ff7a59', nameFont: 'serif', bodyFont: 'hand', decoration: 'stamp' } },
   camera: { overviewEl: 56, openEl: 70 },
   buildEnvironment, toys, defaultToys, randomSpot, backgrounds, arts, stickers, defaultDoc,
   // the shared page templates and element defaults name playroom assets

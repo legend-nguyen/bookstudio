@@ -19,7 +19,7 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
   sg.addColorStop(0, '#4fbde9'); sg.addColorStop(.55, '#a6e0f4'); sg.addColorStop(1, '#bfe9f5');
   sx.fillStyle = sg; sx.fillRect(0, 0, 2, 512);
   const sky = tex(sc);
-  scene.background = sky; scene.fog = new THREE.Fog('#bfe9f5', 11, 24);
+  scene.background = sky; scene.fog = new THREE.Fog('#bfe9f5', 14, 26);
 
   // floor: warm sand painted in code (canvas row = (z + FLOOR/2) * S, same mapping as playroom)
   const FLOOR = 18, FPX = 2048, S = FPX / FLOOR, shoreY = (SHORE + FLOOR / 2) * S;
@@ -39,7 +39,10 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
   const wg = fx.createLinearGradient(0, shoreY - 40, 0, shoreY + 140);
   wg.addColorStop(0, 'rgba(120,85,40,.42)'); wg.addColorStop(.3, 'rgba(140,100,50,.28)'); wg.addColorStop(1, 'rgba(140,100,50,0)');
   fx.fillStyle = wg; fx.fillRect(0, shoreY - 40, FPX, 180);
-  fx.fillStyle = 'rgba(110,80,40,.42)'; fx.fillRect(0, 0, FPX, shoreY - 40);
+  // seabed under the water is painted blue so the translucent shallows read as sea, not sand
+  const bg = fx.createLinearGradient(0, shoreY - 10, 0, 0);
+  bg.addColorStop(0, 'rgba(40,170,190,.75)'); bg.addColorStop(.25, '#1a9cc0'); bg.addColorStop(1, '#0d6f96');
+  fx.fillStyle = bg; fx.fillRect(0, 0, FPX, shoreY - 10);
   // tiny shells and pebbles
   for (let i = 0; i < 220; i++) {
     const x = rr(0, FPX), y = rr(shoreY + 20, FPX), s = rr(2.5, 7);
@@ -58,20 +61,38 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
   const wgeo = new THREE.PlaneGeometry(WW, WD, wcols, wrows).rotateX(-Math.PI / 2).translate(0, 0, SHORE - WD / 2);
   const wpos = wgeo.attributes.position as THREE.BufferAttribute, wbase = Float32Array.from(wpos.array as Float32Array);
   const [cc, cx] = mkCanvas(4, 256), cg = cx.createLinearGradient(0, 0, 0, 256);
-  cg.addColorStop(0, SEA.deep); cg.addColorStop(.55, SEA.ocean); cg.addColorStop(.92, '#7fe0e6'); cg.addColorStop(1, '#a9f0ea');
+  cg.addColorStop(0, SEA.deep); cg.addColorStop(.5, '#1597c4'); cg.addColorStop(.85, SEA.ocean); cg.addColorStop(1, '#5fd6e4');
   cx.fillStyle = cg; cx.fillRect(0, 0, 4, 256);
   const [ac, ax] = mkCanvas(4, 256), ag = ax.createLinearGradient(0, 0, 0, 256);
-  ag.addColorStop(0, '#f2f2f2'); ag.addColorStop(.7, '#b0b0b0'); ag.addColorStop(1, '#3a3a3a');
+  ag.addColorStop(0, '#ffffff'); ag.addColorStop(.75, '#e6e6e6'); ag.addColorStop(.97, '#8a8a8a'); ag.addColorStop(1, '#000000'); // edge fades out under the foam
   ax.fillStyle = ag; ax.fillRect(0, 0, 4, 256);
   const water = new THREE.Mesh(wgeo, new THREE.MeshPhysicalMaterial({ map: tex(cc), alphaMap: tex(ac), transparent: true, roughness: .07, clearcoat: 1, clearcoatRoughness: .05, depthWrite: false }));
   water.receiveShadow = true; water.renderOrder = 1; add(water);
 
-  // foam line where water meets sand
-  const [oc, ox] = mkCanvas(1024, 64);
-  for (let i = 0; i < 900; i++) { const y = 32 + (rnd() + rnd() + rnd() - 1.5) * 18; ox.fillStyle = `rgba(255,255,255,${rr(.25, .8) * (1 - Math.abs(y - 32) / 34)})`; ox.beginPath(); ox.arc(rr(0, 1024), y, rr(1.5, 5), 0, 7); ox.fill(); }
+  // foam: a wavy bright front (canvas bottom = sand side) trailing lacy bubbles and a thin sheet towards the sea; x wraps seamlessly
+  const FW = 1024, FH = 128, FE = 104, [oc, ox] = mkCanvas(FW, FH);
+  const edgeAt = (x: number) => FE + Math.sin(x / FW * Math.PI * 6) * 8 + Math.sin(x / FW * Math.PI * 14 + 1) * 4;
+  for (let x = 0; x < FW; x += 2) {
+    const e = edgeAt(x), sg2 = ox.createLinearGradient(0, e - 60, 0, e);
+    sg2.addColorStop(0, 'rgba(235,252,255,0)'); sg2.addColorStop(1, 'rgba(235,252,255,.35)');
+    ox.fillStyle = sg2; ox.fillRect(x, e - 60, 2, 60);
+  }
+  const bubble = (x: number, y: number, r: number, a: number, ring: boolean) => {
+    for (const dx of [-FW, 0, FW]) { ox.beginPath(); ox.arc(x + dx, y, r, 0, 7); if (ring) { ox.strokeStyle = `rgba(255,255,255,${a})`; ox.lineWidth = 1.2; ox.stroke(); } else { ox.fillStyle = `rgba(255,255,255,${a})`; ox.fill(); } }
+  };
+  for (let i = 0; i < 2600; i++) { const x = rr(0, FW), d = -Math.log(1 - rnd()) * 16, y = edgeAt(x) - d; if (y > 3) bubble(x, y, rr(1, 3.4) * (1 - d / 160), rr(.35, .9) * Math.exp(-d / 45), i % 4 === 0); }
+  for (let i = 0; i < 1500; i++) { const x = rr(0, FW); bubble(x, edgeAt(x) + (rnd() - .5) * 5, rr(1.5, 3.5), rr(.6, .95), false); }
   const foamTex = tex(oc); foamTex.wrapS = THREE.RepeatWrapping; foamTex.repeat.x = 4;
-  const foam = new THREE.Mesh(new THREE.PlaneGeometry(WW, .45).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: foamTex, transparent: true, opacity: .9, depthWrite: false }));
+  // local z = 0 is the foam front (canvas row FE)
+  const foamGeo = new THREE.PlaneGeometry(WW, 1).rotateX(-Math.PI / 2).translate(0, 0, .5 - FE / FH);
+  const foamMat = new THREE.MeshBasicMaterial({ map: foamTex, transparent: true, depthWrite: false });
+  const foam = new THREE.Mesh(foamGeo, foamMat);
   foam.position.set(0, .03, SHORE); foam.renderOrder = 2; add(foam);
+  // two thinner crests rolling in from the open water, reaching the shore when the swash runs up
+  const crests = [0, .5].map(o => {
+    const map = foamTex.clone(), mat = new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false }), m = new THREE.Mesh(foamGeo, mat);
+    m.scale.z = .45; m.position.y = .03; m.renderOrder = 2; add(m); return { m, map, mat, o };
+  });
 
   // light: bright sky dome + high sun
   add(new THREE.HemisphereLight('#e2f6ff', SEA.sand, 1.1));
@@ -129,7 +150,13 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
       wpos.setXYZ(i, x, .012 + (.012 + .03 * Math.min(1, f * 4)) * (Math.sin(x * 1.1 + t * 1.3) * .6 + Math.sin(z * 1.9 - t * 1.7 + x * .3) * .4), z);
     }
     wpos.needsUpdate = true; wgeo.computeVertexNormals();
-    foam.position.z = SHORE + swash; foamTex.offset.x = t * .006;
+    // front sits just past the faded water edge; brightest while the swash runs up, thinning as it drains
+    foam.position.z = SHORE + .04 + swash; foamTex.offset.x = t * .006; foamMat.opacity = .72 + .23 * Math.cos(t * .8);
+    crests.forEach(c => {
+      const p = (((t * .8 - Math.PI / 2) / (Math.PI * 2) + c.o) % 1 + 1) % 1; // p → 1 when the swash peaks
+      c.m.position.z = SHORE + .16 - (1 - p) * 3; c.map.offset.x = c.o * 1.7 + t * .004;
+      c.mat.opacity = Math.pow(Math.sin(Math.PI * p), .8) * .5;
+    });
     glint.rotation.y = t * .05; glintMat.opacity = glintBase * (.8 + .2 * Math.sin(t * 2.3));
     gulls.forEach(q => {
       const a = q.ph + t * q.w, vx = -Math.sin(a) * Math.sign(q.w), vz = Math.cos(a) * Math.sign(q.w);

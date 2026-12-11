@@ -2,7 +2,9 @@
 import type { Toy } from '@bs/shared';
 import { useDoc, useEngine } from '../engineContext';
 import { useUi } from '../store';
-import { bind, clickable, ColorField, NumberField, TextField, ToggleField, useCtl, type Binding } from './fields';
+import { useReducer } from 'react';
+import type { EditorController } from '../../core/editing/controller';
+import { bind, clickable, ColorField, NumberField, SelectField, TextField, ToggleField, useCtl, type Binding } from './fields';
 
 export function SceneToolbox() {
   const engine = useEngine(), ctl = useCtl(), d = useDoc(), th = engine.theme, sel = useUi(s => s.toySel);
@@ -10,7 +12,7 @@ export function SceneToolbox() {
     <aside className="panel left" id="left">
       <div className="sec"><h3>Đồ chơi 3D <small>bấm để thả vào phòng</small></h3><div className="grid">
         {Object.entries(th.toys).map(([k, v]) => <div key={k} className="tile" style={{ cursor: 'pointer' }} {...clickable(() => ctl.addToy(k))}><div className="ic">{v.icon}</div><span>{v.label}</span></div>)}
-      </div><p className="note">Mỗi đồ chơi đổi được màu, chữ, kích thước. Kéo trên sàn để di chuyển, <b>Shift + lăn chuột</b> để xoay.</p></div>
+      </div><p className="note">Mỗi đồ chơi đổi được màu, chữ, kích thước. Kéo trên sàn để di chuyển (chọn <b>Kéo theo</b> ở bảng phải để khoá hướng), <b>Shift + lăn chuột</b> để xoay.</p></div>
       <div className="sec"><h3>Trong phòng <small>{d.toys.length} món</small></h3><div className="layers">
         {d.toys.map(q => <div key={q.id} className={'layer' + (q.id === sel ? ' on' : '')} {...clickable(() => ctl.pickToy(q.id))}>
           <b className="t">{th.toys[q.type]?.icon || '?'}</b><span>{th.toys[q.type]?.label || q.type}</span></div>)}
@@ -26,8 +28,9 @@ export function SceneInspector() {
 }
 
 function ToyPanel({ t }: { t: Toy }) {
-  const engine = useEngine(), ctl = useCtl(), th = engine.theme, def = th.toys[t.type];
+  const engine = useEngine(), ctl = useCtl(), th = engine.theme, def = th.toys[t.type], [, bump] = useReducer((n: number) => n + 1, 0);
   if (!def) return null;
+  const axis: Binding<EditorController['dragAxis']> = { get: () => ctl.dragAxis, set: v => { ctl.setDragAxis(v); bump(); } };
   // props → rebuild the mesh; placement → just move it
   const prop = <V extends string | number>(k: string, cast: (v: unknown) => V): Binding<V> => ({
     get: () => cast(t.props[k]), set: (v, live) => { t.props[k] = v; engine.toys.rebuild(t); if (!live) engine.commit(); },
@@ -41,6 +44,7 @@ function ToyPanel({ t }: { t: Toy }) {
           : <TextField key={f[0]} label={f[1]} b={prop(f[0], v => String(v ?? ''))} />)}
     </div>
     <div className="sec"><h3>Vị trí trong phòng</h3>
+      <SelectField label="Kéo theo" b={axis} seg opts={[['free', 'Tự do'], ['x', '↔ Ngang'], ['z', '↕ Xa gần'], ['y', '⇡ Cao']]} />
       <NumberField label="Trái ↔ phải" b={bind(t, 'x', onSync)} min={-7.5} max={7.5} step={.05} />
       <NumberField label="Xa ↕ gần" b={bind(t, 'z', onSync)} min={-6} max={6} step={.05} />
       <NumberField label="Độ cao" b={bind(t, 'y', onSync)} min={0} max={1.5} step={.01} />

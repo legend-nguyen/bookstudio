@@ -1,7 +1,11 @@
-// Floating chat launcher + panel, fully driven by doc.chat (port of legacy ui/chat.js).
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+// Floating chat launcher + letters panel (labels, colours and copy from doc.chat), and the like heart beside it.
+import { lazy, Suspense, useEffect, type CSSProperties, type ReactNode } from 'react';
 import type { ChatIcon } from '@bs/shared';
+import { CloudDocStore } from '../store/CloudDocStore';
+import { useAccount } from './auth';
+import { LetterPanel, MailboxButton } from './Letters';
 import { useEngine, useSiteDoc } from './engineContext';
+import type { Likeable } from './LikeButton';
 import { useUi } from './store';
 
 export const ICONS: Record<Exclude<ChatIcon, 'image'>, ReactNode> = {
@@ -16,39 +20,40 @@ export const CHAT_ICON_LABELS: Record<ChatIcon, string> = { bubble: 'Bong bóng'
 
 const ink = (hex: string) => { const n = parseInt((hex || '#000').slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255; return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? '#2a1606' : '#ffffff'; };
 
-export function ChatWidget() {
-  const engine = useEngine(), cfg = useSiteDoc().chat, open = useUi(u => u.chatOpen);
-  const [log, setLog] = useState<{ me: boolean; text: string }[]>([]);
-  const [typing, setTyping] = useState(0), [draft, setDraft] = useState('');
-  const timers = useRef<ReturnType<typeof setTimeout>[]>([]), msgs = useRef<HTMLDivElement>(null);
-  useEffect(() => () => timers.current.forEach(clearTimeout), []);
-  useLayoutEffect(() => { if (msgs.current) msgs.current.scrollTop = 1e6; }, [log, typing, cfg.greeting]);
+const LikeButton = lazy(() => import('./LikeButton')); // guests (local book) never load the likes code
 
+/** The fixed corner cluster: [heart][launcher] in chat.side's corner (mirrored on the left); without chat the heart takes the corner. */
+export function FloatingActions() {
+  const left = useSiteDoc().chat.side === 'left', store = useAccount(s => s.store);
+  useEffect(() => { // back from the Google sign-in started in "Viết thư" (returnTo …#thu): reopen the panel
+    if (location.hash !== '#thu') return;
+    history.replaceState(null, '', location.pathname + location.search);
+    useUi.setState({ chatOpen: true });
+  }, []);
+  return (
+    <div className={'fab' + (left ? ' left' : '')}>
+      {store && 'getLike' in store && <Suspense><LikeButton store={store as Likeable} /></Suspense>}
+      <ChatWidget />
+    </div>
+  );
+}
+
+/** Launcher + letters panel. The owner's launcher is the mailbox (always shown); the panel then is the visitor preview (#chat links, "Mở thử"). */
+function ChatWidget() {
+  const engine = useEngine(), cfg = useSiteDoc().chat, open = useUi(u => u.chatOpen), store = useAccount(s => s.store);
+  const owner = store instanceof CloudDocStore ? store : null;
   const toggle = (v = !open) => useUi.setState({ chatOpen: v });
-  const send = (text: string) => {
-    setLog(l => [...l, { me: true, text }]); setTyping(n => n + 1);
-    timers.current.push(setTimeout(() => { setTyping(n => n - 1); setLog(l => [...l, { me: false, text: engine.doc.chat.autoReply }]); }, 700));
-  };
   const img = cfg.icon === 'image' && engine.store.assetUrl(cfg.iconImage);
-  const style = { display: cfg.enabled ? undefined : 'none', '--chat-bg': cfg.color, '--chat-fg': ink(cfg.color) } as CSSProperties;
+  const style = { display: cfg.enabled || owner ? undefined : 'none', '--chat-bg': cfg.color, '--chat-fg': ink(cfg.color) } as CSSProperties;
 
   return (
     <div id="chat" className={'chat' + (open ? ' open' : '') + (cfg.side === 'left' ? ' left' : '')} style={style}
       onKeyDown={e => { if (e.key === 'Escape' && open) { e.stopPropagation(); toggle(false); } }}>
-      <div className="chat-panel">
-        <header><b>{cfg.title}</b><button className="x" aria-label="Đóng" onClick={() => toggle(false)}>×</button></header>
-        <div className="msgs" ref={msgs}>
-          {[{ me: false, text: cfg.greeting }, ...log].map((m, i) => <div key={i} className={'m ' + (m.me ? 'me' : '')}>{m.text}</div>)}
-          {typing > 0 && <div className="m typing" aria-label="Đang trả lời…"><i /><i /><i /></div>}
-        </div>
-        <div className="quick">{cfg.replies.filter(Boolean).map((r, i) => <button key={i} type="button" onClick={() => send(r)}>{r}</button>)}</div>
-        <form onSubmit={e => { e.preventDefault(); if (draft.trim()) send(draft.trim()); setDraft(''); }}>
-          <input placeholder="Nhập tin nhắn…" value={draft} onChange={e => setDraft(e.target.value)} /><button>Gửi</button>
-        </form>
-      </div>
-      <button className="chat-launch" aria-label="Mở chat" onClick={() => toggle()}>
-        {img ? <img src={img} alt="" /> : ICONS[cfg.icon as keyof typeof ICONS] ?? ICONS.bubble}
-      </button>
+      <div className="chat-panel">{open && <LetterPanel onClose={() => toggle(false)} />}</div>
+      {owner ? <MailboxButton store={owner} className="chat-launch mb-launch" />
+        : <button className="chat-launch" aria-label={cfg.title || 'Gửi lời nhắn'} aria-expanded={open} onClick={() => toggle()}>
+          {img ? <img src={img} alt="" /> : ICONS[cfg.icon as keyof typeof ICONS] ?? ICONS.bubble}
+        </button>}
     </div>
   );
 }

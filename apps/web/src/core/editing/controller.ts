@@ -4,11 +4,12 @@
 // written straight into the stage DOM registered by <Stage>; React catches up on pointerup with engine.commit().
 import * as THREE from 'three';
 import { z } from 'zod';
-import { COVER_H, PX, PY, clamp, debounce, deepClone, hitTest, parseDoc, uid, type Element, type Surface, type Toy } from '@bs/shared';
+import { COVER_H, PX, PY, SITE_BRAND, clamp, debounce, deepClone, hitTest, parseDoc, uid, type Element, type Surface, type Toy } from '@bs/shared';
 import type { Engine, Tab } from '../engine';
 import { ApiError } from '../../store/api';
 import { downloadJSON } from '../../store/IndexedDbDocStore';
 import { THEMES } from '../../themes';
+import { ask } from '../../ui/ask';
 import { ELEMENT_TYPES, newElement, newPage, type ElementKind, type ElementOverrides } from '../templates';
 import { moveBox, resizeBox, rotateTo, type Guides, type Handle } from './math';
 
@@ -50,7 +51,11 @@ export class EditorController {
   private commitSoon = debounce(() => this.engine.commit(), 400);
   /** Book cloth / spine colour: rebuilding the book is heavy, so it trails the colour picker. */
   rebuildBookSoon = debounce(() => this.engine.rebuildBook(), 140);
-  private tdrag: { t: Toy; off: [number, number]; moved: boolean } | null = null;
+  /** Scene-tab drag direction: free on the floor, one floor axis, or height. */
+  dragAxis: 'free' | 'x' | 'z' | 'y' = 'free';
+  /** A method, not a field write: React's lint forbids mutating the hook-returned controller from a component. */
+  setDragAxis(v: this['dragAxis']) { this.dragAxis = v; }
+  private tdrag: { t: Toy; plane: THREE.Plane; off: THREE.Vector3; moved: boolean } | null = null;
   private floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
   constructor(readonly engine: Engine) {}
@@ -257,13 +262,14 @@ export class EditorController {
     e.goTo(e.book.spreadOfPage(idx)); this.lastSpread = e.book.spread; this.onSpread();
     e.setSelection(surfId || keep, null);
   }
-  pageOp(op: 'dup' | 'del' | 'left' | 'right') {
+  async pageOp(op: 'dup' | 'del' | 'left' | 'right') {
     const d = this.engine.doc, id = this.sel.surf, i = id ? this.engine.book.pageIndex(id) : -1, pages = d.pages; if (i < 0) return;
     const p = pages[i]!;
     if (op === 'dup') { const c = deepClone(p); c.id = uid('p'); c.title += ' (bản sao)'; c.elements.forEach(e => { e.id = uid('e'); }); pages.splice(i + 1, 0, c); this.afterPages(i + 1, c.id); return; }
     if (op === 'del') {
       if (pages.length <= 1) { this.engine.toast('Sách cần ít nhất một trang'); return; }
-      if (!confirm(`Xoá trang “${p.title}”? (Có thể hoàn tác bằng Ctrl+Z)`)) return;
+      if (!await ask(`Xoá trang “${p.title}”? (Có thể hoàn tác bằng Ctrl+Z)`, 'Xoá')) return;
+      if (this.engine.doc.pages[i] !== p) return; // doc changed while asking
       pages.splice(i, 1); this.engine.setSelection(null, null); this.afterPages(Math.max(0, i - 1)); return;
     }
     if (op === 'left' && i > 0) { [pages[i - 1], pages[i]] = [p, pages[i - 1]!]; this.afterPages(i - 1, id!); }
@@ -290,10 +296,10 @@ export class EditorController {
     return out;
   }
   /** "Ảnh của bạn" ✕: only images the book no longer shows (doc.assets is keyed by bare id, so it never matches). */
-  removeAsset(ref: string) {
+  async removeAsset(ref: string) {
     const eng = this.engine;
     if (JSON.stringify(eng.doc).includes(JSON.stringify(ref))) { eng.toast('Ảnh đang được dùng trong sách — gỡ khỏi trang trước nhé'); return false; }
-    if (!confirm('Xoá ảnh này khỏi “Ảnh của bạn”? (Không hoàn tác được)')) return false;
+    if (!await ask('Xoá ảnh này khỏi “Ảnh của bạn”? (Không hoàn tác được)', 'Xoá')) return false;
     eng.store.removeAsset(ref); eng.saveSoon(); return true;
   }
 
@@ -332,22 +338,27 @@ export class EditorController {
 
   /* ================= 3D canvas (scene tab: move toys on the floor) ================= */
   selToy(): Toy | null { const id = this.engine.toySel; return id ? this.engine.doc.toys.find(t => t.id === id) ?? null : null; }
-  private floorHit(ray: THREE.Raycaster) { return ray.ray.intersectPlane(this.floor, new THREE.Vector3()); }
   private canvasDown = (e: PointerEvent) => {
     const a = this.engine; if (a.mode !== 'edit' || a.tab !== 'scene') return;
     const ray = a.setNdc(e), id = a.toys.pick(ray), t = id ? a.doc.toys.find(q => q.id === id) : null;
     if (!t) { a.selectToy(null); return; }
-    const hit = this.floorHit(ray); // keep the grab offset so the toy stays under the cursor
+    const pos = new THREE.Vector3(t.x, t.y || 0, t.z);
+    // height drags on the upright plane through the toy facing the camera; the rest on the floor
+    const plane = this.dragAxis === 'y' ? new THREE.Plane().setFromNormalAndCoplanarPoint(a.camera.position.clone().sub(pos).setY(0).normalize(), pos) : this.floor;
+    const hit = ray.ray.intersectPlane(plane, new THREE.Vector3()); // keep the grab offset so the toy stays under the cursor
     a.selectToy(t.id);
-    this.tdrag = { t, off: hit ? [t.x - hit.x, t.z - hit.z] : [0, 0], moved: false };
+    this.tdrag = { t, plane, off: hit ? pos.sub(hit) : new THREE.Vector3(), moved: false };
     a.canvas.setPointerCapture(e.pointerId);
   };
   private canvasMove = (e: PointerEvent) => {
     const a = this.engine; if (a.mode !== 'edit' || a.tab !== 'scene') return;
     const ray = a.setNdc(e), d = this.tdrag;
     if (d) {
-      const hit = this.floorHit(ray); if (!hit) return;
-      const t = d.t; t.x = Math.round(clamp(hit.x + d.off[0], -7.5, 7.5) * 100) / 100; t.z = Math.round(clamp(hit.z + d.off[1], -6, 6) * 100) / 100;
+      const hit = ray.ray.intersectPlane(d.plane, new THREE.Vector3())?.add(d.off); if (!hit) return;
+      const t = d.t, ax = this.dragAxis, r2 = (v: number) => Math.round(v * 100) / 100;
+      if (ax === 'free' || ax === 'x') t.x = r2(clamp(hit.x, -7.5, 7.5));
+      if (ax === 'free' || ax === 'z') t.z = r2(clamp(hit.z, -6, 6));
+      if (ax === 'y') t.y = r2(clamp(hit.y, 0, 1.5));
       d.moved = true; a.toys.sync(t); this.emitLive(); return;
     }
     a.canvas.style.cursor = a.toys.pick(ray) ? 'grab' : 'default';
@@ -392,14 +403,14 @@ export class EditorController {
     };
     f.click();
   }
-  resetTemplate() {
-    if (!confirm('Khôi phục toàn bộ sách về mẫu ban đầu của chủ đề? Ảnh đã tải lên vẫn được giữ. (Có thể Ctrl+Z)')) return;
+  async resetTemplate() {
+    if (!await ask('Khôi phục toàn bộ sách về mẫu ban đầu của chủ đề? Ảnh đã tải lên vẫn được giữ. (Có thể Ctrl+Z)', 'Khôi phục')) return;
     const a = this.engine; a.applyDoc(parseDoc(a.theme.defaultDoc(a.theme))); a.commit(); a.toast('Đã khôi phục mẫu');
   }
 }
 
 /** Downloads the open book as a self-contained JSON file (editor panel and account menu). */
 export async function exportJSON(a: Engine) {
-  try { const d = await a.store.exportDoc(a.doc); downloadJSON(d, `${(d.site.brand || 'sach').replace(/\W+/g, '-')}-book.json`); }
+  try { const d = await a.store.exportDoc(a.doc); downloadJSON(d, `${SITE_BRAND}-book.json`); }
   catch { a.toast('Không xuất được sách (cần có mạng để tải ảnh)'); }
 }

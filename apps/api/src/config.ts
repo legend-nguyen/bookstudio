@@ -10,6 +10,7 @@ const ConfigSchema = z.object({
   GOOGLE_CLIENT_ID: z.string().min(1),
   GOOGLE_CLIENT_SECRET: z.string().min(1),
   APP_ORIGIN: url.transform(s => new URL(s).origin),
+  LIKE_COOKIE_SECRET: z.string().min(32), // HMAC key of the anonymous-likes cookie
   COOKIE_SECURE: z.enum(['true', 'false']).default('false').transform(s => s === 'true'),
 });
 export type Config = z.output<typeof ConfigSchema>;

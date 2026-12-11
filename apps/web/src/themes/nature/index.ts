@@ -12,7 +12,8 @@ const nature: Theme = {
   key: 'nature', name: 'Thiên nhiên', tagline: 'Rừng, sông, núi — gỗ rêu và nắng sớm',
   preview: ['#3f6b3a', '#8fbf6a', '#5aa6c8', '#d9c48f'],
   palette: P, swatches: SWATCHES,
-  ui: { accent: '#8fbf6a', accentInk: '#1f2a1c', glass: 'rgba(248,246,236,.92)', ink: '#1f2a1c' },
+  ui: { accent: '#8fbf6a', accentInk: '#1f2a1c', glass: 'rgba(248,246,236,.92)', ink: '#1f2a1c', bg: '#3f6b3a',
+    mailbox: { paper: 'paper', cardBg: 'linear-gradient(160deg,#dcc296,#c9a874)', cardBorder: '#a98a58', accent: '#3f6b3a', nameFont: 'serif', bodyFont: 'body', decoration: 'leaf' } },
   // a little lower than playroom so the river and the far bank show at the top of the overview
   camera: { overviewEl: 52, openEl: 70 },
   buildEnvironment, toys, defaultToys, randomSpot, backgrounds, arts, stickers, defaultDoc,

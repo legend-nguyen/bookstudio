@@ -1,9 +1,11 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { SceneCanvas } from './ui/SceneCanvas';
-import { ChatWidget } from './ui/ChatWidget';
+import { FloatingActions } from './ui/ChatWidget';
 import { Hero, Hud, Loader, EditPill, SiteNav } from './ui/Chrome';
 import { useUi } from './ui/store';
 import { Toasts } from './ui/Toasts';
+import { AskHost } from './ui/Dialog';
+import { RotateGate } from './ui/RotateGate';
 import { AccountLayer } from './ui/Account';
 import { useAccount } from './ui/auth';
 import { SharedDocStore } from './store/SharedDocStore';
@@ -22,11 +24,13 @@ export function App() {
         <Hero />
         <Hud />
         <EditPill />
-        <ChatWidget />
+        <FloatingActions />
         <Toasts />
         {mode === 'edit' && <Suspense><EditorShell /></Suspense>}
         {shared ? <footer className="shared-foot">Được chia sẻ bằng <b>Xưởng sách</b></footer> : <AccountLayer />}
       </SceneCanvas>}
+      <AskHost />
+      <RotateGate />
       {sharedError ? <div className="shared-gone"><p>{sharedError}</p><a className="btn pri" href="/">Về Xưởng sách</a></div> : <Loader />}
     </>
   );

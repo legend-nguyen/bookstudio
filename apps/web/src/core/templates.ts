@@ -113,10 +113,21 @@ export const TEMPLATES: Template[] = [
       T(p, 'sticker', { shape: 'kite', color: p.blue, color2: p.yellow, x: 760, y: 340, w: 170, h: 250, anim: 'float', rot: -10 }),
     ] }) },
 ];
-export const getTemplate = (k: string) => TEMPLATES.find(t => t.key === k) ?? TEMPLATES[0]!;
+/** Shared templates followed by the theme's own (Theme.templates). */
+export const themeTemplates = (theme: Theme) => [...TEMPLATES, ...(theme.templates ?? [])];
+export const getTemplate = (k: string, theme: Theme) => themeTemplates(theme).find(t => t.key === k) ?? TEMPLATES[0]!;
 
 export function newPage(theme: Theme, key = 'blank', info?: ProjectInfo): Page {
-  const t = getTemplate(key).make(theme, info), a = theme.alias;
+  const t = getTemplate(key, theme).make(theme, info), a = theme.alias;
   if (a) { t.elements.forEach(el => aliasEl(el, a)); if (t.bg.type === 'preset') t.bg.name = a.bg?.[t.bg.name] ?? t.bg.name; }
   return { id: uid('p'), inToc: true, ...t };
+}
+
+/** Top-left of the first spot (20 px grid, row by row) where a w×h box overlaps no element (12 px apart, rotation ignored);
+ *  with no such spot, stacked down-right from the top-left corner. */
+export function freeSpot(els: readonly { x: number; y: number; w: number; h: number }[], w: number, h: number, H = PY): [number, number] {
+  const M = 24, G = 12, hit = (x: number, y: number) => els.some(e => x < e.x + e.w + G && e.x < x + w + G && y < e.y + e.h + G && e.y < y + h + G);
+  for (let y = M; y + h <= H - M; y += 20) for (let x = M; x + w <= PX - M; x += 20) if (!hit(x, y)) return [x, y];
+  const k = els.length % 8;
+  return [M + k * 24, M + k * 24];
 }

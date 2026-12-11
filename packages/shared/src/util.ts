@@ -6,8 +6,6 @@ export const uid = (p = 'e') => p + Math.random().toString(36).slice(2, 9);
 export const seeded = (s: number) => () => (s = (s * 16807) % 2147483647, (s - 1) / 2147483646);
 export const deepClone = <T>(o: T): T => JSON.parse(JSON.stringify(o)) as T;
 export const debounce = <A extends unknown[]>(fn: (...a: A) => void, ms: number) => { let t: ReturnType<typeof setTimeout> | undefined; return (...a: A) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
-const ESC: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-export const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, ch => ESC[ch] ?? ch);
 /** Applies fn to every string inside a JSON value; returns the rewritten copy. */
 export const mapStrings = (v: unknown, fn: (s: string) => string): unknown =>
   typeof v === 'string' ? fn(v)

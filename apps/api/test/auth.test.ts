@@ -98,7 +98,7 @@ describe('Google callback (client mocked)', () => {
     expect(res.statusCode).toBe(302);
     const state = new URL(res.headers.location as string).searchParams.get('state')!;
     const cookies = Object.fromEntries(res.cookies.map(c => [c.name, c.value]));
-    expect(cookies.bs_oauth_state).toBe(state);
+    expect(cookies.bs_oauth_state).toBe(`${state} /`); // no returnTo → /
     expect(cookies.bs_oauth_verifier).toBeTruthy();
     return { state, cookies };
   };
@@ -123,6 +123,19 @@ describe('Google callback (client mocked)', () => {
     const { cookies } = await start();
     expect((await callback('code=good&state=forged', cookies)).statusCode).toBe(400);
     expect((await callback('code=good&state=x', {})).statusCode).toBe(400);
+  });
+
+  it('returnTo: same-origin paths ride in the state cookie to the page after login; anything else is /', async () => {
+    const cases = [['/s/abc?x=1#y', '/s/abc?x=1#y'], ['/</script>', '/</script>'], ['//evil.com', '/'], ['/\\evil.com', '/'],
+      ['https://evil.com/x', '/'], [`${ORIGIN}/x`, '/'], ['javascript:alert(1)', '/'], ['evil', '/'], ['/a b', '/'], ['', '/']];
+    for (const [returnTo, to] of cases) {
+      const res = await app.inject({ url: '/api/auth/google', query: { returnTo: returnTo! } });
+      const state = new URL(res.headers.location as string).searchParams.get('state')!;
+      const cookies = Object.fromEntries(res.cookies.map(c => [c.name, c.value]));
+      expect(cookies.bs_oauth_state, returnTo).toBe(`${state} ${to}`);
+      const page = await callback(`code=good&state=${state}`, cookies);
+      expect(page.body, returnTo).toContain(`location.replace(${JSON.stringify(to).replace(/</g, '\\u003c')})`);
+    }
   });
 
   it('rejects unverified emails, bad audience, expired tokens and failed exchanges', async () => {

@@ -18,6 +18,7 @@
     "db:migrate:test": "npm run db:migrate:test -w @bs/api",
     "db:check": "npm run db:check -w @bs/api",
     "assets:gc": "npm run assets:gc -w @bs/api",
+    "stats:maintain": "npm run stats:maintain -w @bs/api",
     "test": "vitest run",
     "lint": "eslint .",
     "format": "prettier --write ."

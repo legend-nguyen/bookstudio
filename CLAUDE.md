@@ -17,7 +17,7 @@ apps/api/          Fastify + Drizzle + pg on Neon (:3000; Vite proxies /api). bu
 scripts/           repo tooling (dev.mjs)
 tests/             vitest (node; canvas via tests/stubCtx.ts)
 ```
-Commands: `npm run dev` (web + api), `npm run db:migrate|db:migrate:test|db:check|db:generate|assets:gc`, `npm run build`, `npm run typecheck` (tsc -b over all projects),
+Commands: `npm run dev` (web + api), `npm run db:migrate|db:migrate:test|db:check|db:generate|assets:gc|stats:maintain`, `npm run build`, `npm run typecheck` (tsc -b over all projects),
 `npm test`, `npm run lint`. Dev-only `/#debug-pages` paints every page of the default doc on 2D canvases. `@bs/shared` is consumed as TS source (no build step).
 
 ## Architecture rules
@@ -42,6 +42,8 @@ Commands: `npm run dev` (web + api), `npm run db:migrate|db:migrate:test|db:chec
   picked in ui/auth.ts; share links `/s/<token>` use the read-only SharedDocStore (published copy, no editor code,
   no IndexedDB; needs vite `base: '/'` and an SPA fallback in production). A new store means a new Engine. Nothing outside src/store touches IndexedDB or doc.assets.
 - `window.__app` is exposed only when `import.meta.env.DEV`.
+- The website brand (nav `#brand`, tab title) is the `SITE_BRAND` constant and must never be editable: `doc.site.brand`
+  stays in the schema only so old JSON imports, and nothing reads it.
 - No `any` except at JSON/IO boundaries, which are validated with zod. Element and Background are
   discriminated unions on `type`.
 

@@ -23,6 +23,6 @@ export async function signIn(app: TestApp, sub: string) {
   const [u] = await app.db.insert(users).values({ googleSub: sub, email: `${sub}@example.com`, name: sub }).returning();
   const { token } = await createSession(app.db, u!.id, null);
   const call = (o: InjectOptions) => app.inject({ ...o, cookies: { bs_session: token }, headers: { origin: ORIGIN, ...o.headers } });
-  return { id: u!.id, call };
+  return { id: u!.id, call, token };
 }
 export type Caller = Awaited<ReturnType<typeof signIn>>['call'];

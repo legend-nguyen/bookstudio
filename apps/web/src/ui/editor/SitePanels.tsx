@@ -1,6 +1,10 @@
 // 🌐 Website & chủ đề tab panels (legacy renderLeft 'site' / rSite): themes, cover colours, data; hero, CTA and chat.
-import type { ChatIcon } from '@bs/shared';
+import { CHAT_PLACEHOLDER, type ChatIcon } from '@bs/shared';
+import { useEffect, useState } from 'react';
 import { THEMES } from '../../themes';
+import { api } from '../../store/api';
+import { CloudDocStore } from '../../store/CloudDocStore';
+import { errText } from '../Letters';
 import { CHAT_ICON_LABELS, ICONS } from '../ChatWidget';
 import { useDoc, useEngine } from '../engineContext';
 import { bind, clickable, ColorField, SelectField, TextField, ToggleField, useCtl, type Binding } from './fields';
@@ -45,8 +49,8 @@ export function SiteInspector() {
         <TextField label="Chữ nghiêng" b={bind(s, 'accent', onSet)} />
         <TextField label="Dòng phụ" b={bind(s, 'sub', onSet)} />
       </div>
-      <div className="sec"><h3>💬 Nút chat</h3>
-        <ToggleField label="Hiện nút chat" b={bind(c, 'enabled', onSet)} />
+      <div className="sec"><h3>✉ Hộp thư & lời nhắn</h3>
+        <ToggleField label="Hiện nút gửi lời nhắn" b={bind(c, 'enabled', onSet)} />
         {c.enabled && <>
           <div className="row col"><label>Biểu tượng</label><div className="ico-pick">
             {(Object.keys(ICONS) as Exclude<ChatIcon, 'image'>[]).map(k => <button key={k} className={c.icon === k ? 'on' : ''} title={CHAT_ICON_LABELS[k]} aria-label={CHAT_ICON_LABELS[k]}
@@ -57,13 +61,34 @@ export function SiteInspector() {
           {c.icon === 'image' && <div className="btns" style={{ marginTop: 6 }}><button className="btn" onClick={() => ctl.chatIcon()}>⬆ Đổi ảnh biểu tượng</button></div>}
           <ColorField label="Màu nút" b={bind(c, 'color', onSet)} sw={sw} />
           <SelectField label="Vị trí" b={bind(c, 'side', onSet)} opts={[['left', '◧ Trái'], ['right', 'Phải ◨']]} seg />
-          <TextField label="Tiêu đề khung" b={bind(c, 'title', onSet)} />
-          <TextField label="Lời chào" b={bind(c, 'greeting', onSet)} rows={3} />
-          <TextField label="Gợi ý nhanh" b={replies} ph="cách nhau bằng dấu phẩy" />
-          <TextField label="Trả lời tự động" b={bind(c, 'autoReply', onSet)} rows={2} />
+          <TextField label="Tiêu đề khung thư" b={bind(c, 'title', onSet)} />
+          <TextField label="Lời mời viết" b={bind(c, 'greeting', onSet)} rows={3} />
+          <TextField label="Gợi ý điền sẵn" b={replies} ph="cách nhau bằng dấu phẩy" />
+          <TextField label="Gợi ý trong ô viết" b={bind(c, 'placeholder', onSet)} ph={CHAT_PLACEHOLDER} />
+          <TextField label="Lời cảm ơn sau khi gửi" b={bind(c, 'autoReply', onSet)} rows={2} />
           <div className="btns" style={{ marginTop: 10 }}><button className="btn pri" onClick={() => engine.followHref('#chat')}>💬 Mở thử khung chat</button></div>
         </>}
+        <GuestbookFields />
       </div>
     </aside>
   );
+}
+
+interface Guestbook { guestbookEnabled: boolean; guestbookAutoApprove: boolean }
+/** Server-side mailbox settings of the open cloud book (they live on its share, not in the doc). */
+function GuestbookFields() {
+  const engine = useEngine(), store = engine.store, cloud = store instanceof CloudDocStore ? store : null;
+  const [g, setG] = useState<Guestbook | null>(null), [busy, setBusy] = useState(false);
+  const url = cloud && `/api/books/${cloud.bookId}/share`;
+  useEffect(() => { if (url) void api<Guestbook>(url).then(setG, () => undefined); }, [url]);
+  const put = async (body: Partial<Guestbook>) => {
+    setBusy(true);
+    try { setG(await api<Guestbook>(url!, { method: 'PUT', body })); } catch (e) { engine.toast(errText(e, {})); } finally { setBusy(false); }
+  };
+  const off = !g || busy;
+  return <>
+    <label className="check"><input type="checkbox" checked={!!g?.guestbookEnabled} disabled={off} onChange={e => void put({ guestbookEnabled: e.target.checked })} /> Sổ lưu bút công khai</label>
+    <label className="check"><input type="checkbox" checked={!!g?.guestbookAutoApprove} disabled={off || !g.guestbookEnabled} onChange={e => void put({ guestbookAutoApprove: e.target.checked })} /> Tự động hiện, không cần duyệt</label>
+    {!cloud && <p className="muted">Cần đăng nhập và chia sẻ sách</p>}
+  </>;
 }

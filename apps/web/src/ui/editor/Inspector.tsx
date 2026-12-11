@@ -1,9 +1,11 @@
 // Right panel of the Pages tab (legacy rElement / rPagePanel), same sections, labels and option lists.
-import { PX, PY, type Element, type Surface } from '@bs/shared';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { DAY_TOKEN, PX, PY, expandTokens, type Element, type Surface } from '@bs/shared';
 import { ANIMS, FONT_OPTIONS } from '../../core/render';
 import { useDoc, useEngine } from '../engineContext';
 import { useUi } from '../store';
-import { bind, clickable, ColorField, NumberField, SelectField, TextField, ToggleField, useCtl, type Binding } from './fields';
+import { surfH } from '../../core/editing/controller';
+import { bind, clickable, ColorField, CropField, NumberField, SelectField, TextField, ToggleField, useCtl, type Binding } from './fields';
 import { stickerThumb, thumb } from './Toolbox';
 
 const GEO = new Set(['x', 'y', 'w', 'h', 'rot']);
@@ -31,7 +33,7 @@ function ElementPanel({ el }: { el: Element }) {
   </>;
   let body: React.ReactNode = null;
   if (el.type === 'text') body = <>
-    <TextField label={<>Nội dung <small>(nhấp đúp lên trang để sửa trực tiếp)</small></>} b={f(el)('text')} rows={3} />{txt(el)}
+    <TokenText label={<>Nội dung <small>(nhấp đúp lên trang để sửa trực tiếp)</small></>} b={f(el)('text')} rows={3} />{txt(el)}
     <ColorField label="Màu chữ" b={f(el)('color')} sw={sw} />
     <SelectField label="Căn lề" b={f(el)('align')} opts={[['left', '⇤'], ['center', '↔'], ['right', '⇥']]} seg />
     <NumberField label="Giãn dòng" b={f(el)('lh')} min={.8} max={2.2} step={.05} def={1.15} />
@@ -43,7 +45,7 @@ function ElementPanel({ el }: { el: Element }) {
     const cur = opts.some(o => o[0] === el.href) ? el.href : 'custom';
     const href: Binding<string> = { get: () => cur, set: (v, live) => f(el)('href').set(v === 'custom' ? (el.href?.startsWith('#') ? 'https://' : el.href) : v, live) };
     body = <>
-      <TextField label="Chữ trên nút" b={f(el)('label')} />
+      <TokenText label="Chữ trên nút" b={f(el)('label')} />
       <SelectField label="Khi bấm" b={href} opts={opts} />
       {cur === 'custom' && <TextField label="Địa chỉ" b={f(el)('href')} ph="https://… hoặc mailto:…" />}
       {txt(el)}
@@ -61,6 +63,7 @@ function ElementPanel({ el }: { el: Element }) {
         <div className="btns" style={{ flex: 1 }}><button className="btn pri" onClick={() => ctl.act('img')}>⬆ {el.src && !isArt ? 'Thay ảnh' : 'Tải ảnh lên'}</button></div></div>
       <SelectField label="Tranh động" b={art} opts={[['', isArt ? '— bỏ tranh —' : '— (đang dùng ảnh) —'], ...Object.entries(th.arts).map(([k, v]): [string, string] => [k, v.label])]} />
       <SelectField label="Cách vừa khung" b={f(el)('fit')} opts={[['cover', 'Lấp đầy'], ['contain', 'Vừa khít']]} seg />
+      {real && el.fit !== 'contain' && <CropField src={real} ar={el.w / el.h} bx={f(el)('posX')} by={f(el)('posY')} />}
       <NumberField label="Bo góc" b={f(el)('radius')} min={0} max={160} />
       <NumberField label="Viền" b={f(el)('borderW')} min={0} max={30} />
       {!!el.borderW && <ColorField label="Màu viền" b={{ get: () => el.borderC || '#ffffff', set: f(el)('borderC').set }} sw={sw} />}
@@ -74,7 +77,7 @@ function ElementPanel({ el }: { el: Element }) {
     <ColorField label="Màu phụ" b={{ get: () => el.color2 || th.palette.yellow, set: f(el)('color2').set }} sw={sw} />
   </>;
   if (el.type === 'bubble') body = <>
-    <TextField label="Lời thoại" b={f(el)('text')} rows={3} />{txt(el)}
+    <TokenText label="Lời thoại" b={f(el)('text')} rows={3} />{txt(el)}
     <ColorField label="Màu bong bóng" b={f(el)('bg')} sw={sw} /><ColorField label="Màu chữ" b={f(el)('fg')} sw={sw} />
     <SelectField label="Đuôi" b={f(el)('tail')} opts={[['left', '◣ Trái'], ['none', 'Không'], ['right', 'Phải ◢']]} seg />
     <ToggleField label="Chữ nghiêng" b={f(el)('italic')} />
@@ -86,8 +89,12 @@ function ElementPanel({ el }: { el: Element }) {
     <NumberField label="Viền" b={f(el)('strokeW')} min={0} max={20} />
     {!!el.strokeW && <ColorField label="Màu viền" b={f(el)('stroke')} sw={sw} />}
   </>;
+  // titles show on every TOC and in button labels, so a row edit repaints all pages (as PagePanel does)
+  const onPage = (_: string, live: boolean) => { engine.book.markAll(); if (!live) engine.commit(); };
   if (el.type === 'toc') body = <>
-    <p className="note">Mục lục tự liệt kê các trang có bật “Hiện trong mục lục”. Khách bấm vào dòng nào sẽ lật tới trang đó.</p>
+    <p className="note">Tick trang nào thì trang đó hiện trong mục lục; sửa chữ ở ô bên cạnh (đó là tên trang). Khách bấm vào dòng nào sẽ lật tới trang đó.</p>
+    {d.pages.map((p, i) => <TextField key={p.id} ph="Tên trang" b={bind(p, 'title', onPage)}
+      label={<><input type="checkbox" checked={!!p.inToc} onChange={e => bind(p, 'inToc', onPage).set(e.target.checked, false)} /> tr.{String(i + 1).padStart(2, '0')}</>} />)}
     {txt(el, 14, 44)}
     <ColorField label="Màu chữ" b={f(el)('color')} sw={sw} /><ColorField label="Màu số trang" b={f(el)('accent')} sw={sw} />
   </>;
@@ -105,6 +112,27 @@ function ElementPanel({ el }: { el: Element }) {
     </div>
     <div className="sec"><p className="note">⌨ Mũi tên: dịch 1px (Shift: 10px) · Ctrl+D: nhân bản · Enter: sửa chữ · Esc: bỏ chọn</p></div>
   </>;
+}
+
+/** Content field + day counter: inserts {ngày:<date>} at the field's caret and previews the token values ("→ 1.395"). */
+function TokenText({ label, b, rows }: { label: React.ReactNode; b: Binding<string>; rows?: number }) {
+  const ctl = useCtl(), box = useRef<HTMLDivElement>(null), out = useRef<HTMLElement>(null), date = useRef<HTMLInputElement>(null), [pick, setPick] = useState(false);
+  const show = () => { if (out.current) out.current.textContent = (b.get().match(DAY_TOKEN) ?? []).map(t => '→ ' + expandTokens(t, new Date())).join('  '); };
+  useLayoutEffect(show); useEffect(() => ctl.onLive(show));
+  const insert = () => {
+    const d = date.current?.value; if (!d) return;
+    const f = box.current!.querySelector<HTMLInputElement | HTMLTextAreaElement>('textarea,input'), v = b.get(), a = f?.selectionStart ?? v.length;
+    b.set(v.slice(0, a) + `{ngày:${d}}` + v.slice(f?.selectionEnd ?? a), false); setPick(false);
+  };
+  return <div ref={box} onInput={show}>
+    <TextField label={label} b={b} rows={rows} />
+    <div className="btns" style={{ marginTop: 4, alignItems: 'center' }}>
+      {pick ? <><input ref={date} type="date" defaultValue={new Date().toLocaleDateString('sv')} aria-label="Ngày bắt đầu đếm" />
+        <button className="btn pri" onClick={insert}>Chèn</button><button className="btn" onClick={() => setPick(false)}>Huỷ</button></>
+        : <button className="btn" onClick={() => setPick(true)} title="Đếm số ngày kể từ (hoặc còn tới) một ngày">＋ Bộ đếm ngày</button>}
+      <small ref={out} />
+    </div>
+  </div>;
 }
 
 function PagePanel() {
@@ -135,6 +163,7 @@ function PagePanel() {
       </>}
       {bg.type === 'image' && <>
         <div className="btns" style={{ marginTop: 8 }}><button className="btn pri" onClick={() => ctl.bgImage()}>⬆ {bg.src ? 'Đổi ảnh nền' : 'Chọn ảnh nền'}</button></div>
+        {bg.src && <CropField src={engine.store.assetUrl(bg.src)} ar={PX / surfH(id)} bx={bind(bg, 'posX', onSet)} by={bind(bg, 'posY', onSet)} />}
         <NumberField label="Làm tối" b={bind(bg, 'dim', onSet)} min={0} max={.8} step={.05} />
       </>}
     </div>

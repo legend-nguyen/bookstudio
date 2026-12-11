@@ -9,7 +9,8 @@
     "db:migrate": "drizzle-kit migrate",
     "db:migrate:test": "drizzle-kit migrate --config drizzle.test.config.ts",
     "db:check": "node scripts/db-check.mjs",
-    "assets:gc": "tsx scripts/assets-gc.ts"
+    "assets:gc": "tsx scripts/assets-gc.ts",
+    "stats:maintain": "tsx scripts/stats-maintain.ts"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",

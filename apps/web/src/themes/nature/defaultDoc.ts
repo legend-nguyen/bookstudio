@@ -39,7 +39,7 @@ export function defaultDoc(theme: Theme): Doc {
   return {
     version: 1, theme: 'nature',
     site: { brand: 'rêu xanh', title: 'Mỗi chuyến đi là', accent: 'một trang nhật ký rừng', sub: 'Nhấn vào sách để mở · di chuột lên trang để xem', cta: 'Liên hệ', ctaHref: MAIL },
-    chat: { enabled: true, icon: 'bubble', iconImage: '', color: NAT.moss, title: 'Trò chuyện với rêu xanh', greeting: 'Xin chào! 🌿 Bạn muốn làm một cuốn sách-website cho khu cắm trại hay chuyến đi rừng của mình?', replies: ['Báo giá', 'Xem dự án', 'Gặp nhóm thiết kế'], autoReply: 'Cảm ơn bạn! Nhóm rêu xanh sẽ trả lời trong vòng 24 giờ 🏕️', side: 'right' },
+    chat: { enabled: true, icon: 'bubble', iconImage: '', color: NAT.moss, title: 'Trò chuyện với LLStudio', greeting: 'Xin chào! 🌿 Bạn muốn làm một cuốn sách-website cho khu cắm trại hay chuyến đi rừng của mình?', replies: ['Báo giá', 'Xem dự án', 'Gặp nhóm thiết kế'], autoReply: 'Cảm ơn bạn! Nhóm LLStudio sẽ trả lời trong vòng 24 giờ 🏕️', side: 'right' },
     scene: { sunAzimuth: 230, sunElevation: 48, sunIntensity: 1, motes: true },
     book: { cloth: NAT.moss, spine: NAT.berry },
     cover: { id: 'cover', title: 'Bìa sách', bg: { type: 'preset', name: 'forest' }, elements: [

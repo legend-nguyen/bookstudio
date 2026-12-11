@@ -3,7 +3,8 @@ import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { App } from '../app';
 import { httpError } from '../errors';
-import { sessions, users } from '../db/schema';
+import { bookMessages, bookStats, sessions, userLikeSets, users } from '../db/schema';
+import { deleteLetters } from '../letters';
 import { SESSION_COOKIE, createSession, hashToken, setSessionCookie } from './sessions';
 
 /** The part of arctic's `Google` we use — tests inject a fake. */
@@ -15,8 +16,14 @@ export interface GoogleClient {
 const STATE = 'bs_oauth_state', VERIFIER = 'bs_oauth_verifier', OAUTH_PATH = '/api/auth';
 const authLimit = { rateLimit: { max: 20, timeWindow: '1 minute' } };
 // Login runs in a popup: tell the opening tab (BroadcastChannel — Google's COOP cuts window.opener) and close;
-// if this was a full-page login (popup blocked), close() is a no-op and we go home as before.
-const DONE_PAGE = `<!doctype html><meta charset="utf-8"><title>Đăng nhập</title><script>new BroadcastChannel('bs-auth').postMessage('login');close();setTimeout(()=>location.replace('/'),300)</script>`;
+// if this was a full-page login (popup blocked), close() is a no-op and we go to returnTo.
+const donePage = (to: string) => `<!doctype html><meta charset="utf-8"><title>Đăng nhập</title><script>new BroadcastChannel('bs-auth').postMessage('login');close();setTimeout(()=>location.replace(${JSON.stringify(to).replace(/</g, '\\u003c')}),300)</script>`;
+
+/** A same-origin path ("/…", not "//…" or "/\\…", which browsers read as another host); anything else is "/". */
+export function safeReturnTo(p: unknown, origin: string) {
+  if (typeof p !== 'string' || p.length > 1000 || !/^\/(?![/\\])/.test(p) || /[\\\s\p{Cc}]/u.test(p)) return '/';
+  return new URL(p, origin).origin === origin ? p : '/';
+}
 
 const IdTokenClaims = z.object({
   iss: z.enum(['https://accounts.google.com', 'accounts.google.com']),
@@ -38,9 +45,10 @@ export function authRoutes(app: App, google: GoogleClient) {
   const { db, config } = app;
   const tmpCookie = { path: OAUTH_PATH, httpOnly: true, sameSite: 'lax', secure: config.COOKIE_SECURE, maxAge: 600 } as const;
 
-  app.get('/api/auth/google', { config: authLimit }, async (_req, reply) => {
+  app.get('/api/auth/google', { config: authLimit, schema: { querystring: z.object({ returnTo: z.string().optional() }) } }, async (req, reply) => {
     const state = generateState(), verifier = generateCodeVerifier();
-    reply.setCookie(STATE, state, tmpCookie).setCookie(VERIFIER, verifier, tmpCookie);
+    // state cookie = "<state> <returnTo>": arctic's state is base64url, so the first space splits them
+    reply.setCookie(STATE, `${state} ${safeReturnTo(req.query.returnTo, config.APP_ORIGIN)}`, tmpCookie).setCookie(VERIFIER, verifier, tmpCookie);
     return reply.redirect(google.createAuthorizationURL(state, verifier, ['openid', 'email', 'profile']).toString());
   });
 
@@ -48,7 +56,7 @@ export function authRoutes(app: App, google: GoogleClient) {
     config: authLimit,
     schema: { querystring: z.object({ code: z.string().optional(), state: z.string().optional(), error: z.string().optional() }) },
   }, async (req, reply) => {
-    const { code, state } = req.query, saved = req.cookies[STATE], verifier = req.cookies[VERIFIER];
+    const { code, state } = req.query, [saved, returnTo] = (req.cookies[STATE] ?? '').split(/ (.*)/s), verifier = req.cookies[VERIFIER];
     reply.clearCookie(STATE, { path: OAUTH_PATH }).clearCookie(VERIFIER, { path: OAUTH_PATH });
     if (!code || !state || !saved || !verifier || state !== saved) throw httpError(400, 'bad_oauth_state', 'Phiên đăng nhập không hợp lệ, hãy thử lại.');
 
@@ -63,7 +71,7 @@ export function authRoutes(app: App, google: GoogleClient) {
       .returning({ id: users.id });
     const { token, expiresAt } = await createSession(db, user!.id, req.headers['user-agent'] ?? null);
     setSessionCookie(reply, config.COOKIE_SECURE, token, expiresAt);
-    return reply.type('text/html; charset=utf-8').header('cache-control', 'no-store').send(DONE_PAGE);
+    return reply.type('text/html; charset=utf-8').header('cache-control', 'no-store').send(donePage(safeReturnTo(returnTo, config.APP_ORIGIN)));
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
@@ -74,9 +82,16 @@ export function authRoutes(app: App, google: GoogleClient) {
 
   app.get('/api/me', { onRequest: app.requireUser }, async req => req.user);
 
-  // account deletion: FK cascades remove sessions, books, revisions, shares, assets and their blobs
+  // account deletion: FK cascades remove sessions, books, revisions, shares, stats, likes, assets and their blobs
   app.delete('/api/me', { onRequest: app.requireUser }, async (req, reply) => {
-    await db.delete(users).where(eq(users.id, req.user!.id));
+    const id = req.user!.id;
+    await app.tx(async t => {
+      // their likes leave the counters with them; ids of deleted books simply match no row
+      await t.update(bookStats).set({ likeCount: sql`greatest(${bookStats.likeCount} - 1, 0)`, updatedAt: sql`now()` })
+        .where(sql`${bookStats.bookId} in (select unnest(${userLikeSets.bookIds}) from ${userLikeSets} where ${userLikeSets.userId} = ${id})`);
+      await deleteLetters(t, eq(bookMessages.senderId, id)); // fixes other books' counters and strips their bubbles first
+      await t.delete(users).where(eq(users.id, id));
+    });
     return reply.clearCookie(SESSION_COOKIE, { path: '/' }).code(204).send();
   });
 }

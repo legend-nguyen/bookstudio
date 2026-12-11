@@ -39,7 +39,7 @@ export function defaultDoc(theme: Theme): Doc {
   return {
     version: 1, theme: 'sea',
     site: { brand: 'sóng nhỏ', title: 'Mỗi chuyến đi là', accent: 'một tấm bưu thiếp', sub: 'Nhấn vào sách để mở · di chuột lên trang để xem', cta: 'Liên hệ', ctaHref: MAIL },
-    chat: { enabled: true, icon: 'bubble', iconImage: '', color: SEA.coral, title: 'Trò chuyện với sóng nhỏ', greeting: 'Xin chào! 🌊 Bạn muốn làm một cuốn sách-website cho chuyến đi hay khu nghỉ của mình?', replies: ['Báo giá', 'Xem dự án', 'Gặp nhóm thiết kế'], autoReply: 'Cảm ơn bạn! Nhóm sóng nhỏ sẽ trả lời trong vòng 24 giờ ⛱️', side: 'right' },
+    chat: { enabled: true, icon: 'bubble', iconImage: '', color: SEA.coral, title: 'Trò chuyện với LLStudio', greeting: 'Xin chào! 🌊 Bạn muốn làm một cuốn sách-website cho chuyến đi hay khu nghỉ của mình?', replies: ['Báo giá', 'Xem dự án', 'Gặp nhóm thiết kế'], autoReply: 'Cảm ơn bạn! Nhóm LLStudio sẽ trả lời trong vòng 24 giờ ⛱️', side: 'right' },
     scene: { sunAzimuth: 220, sunElevation: 62, sunIntensity: 1, motes: true },
     book: { cloth: SEA.ocean, spine: SEA.coral },
     cover: { id: 'cover', title: 'Bìa sách', bg: { type: 'preset', name: 'horizon' }, elements: [

@@ -1,12 +1,14 @@
 // Logged-in persistence: the server copy (PUT with If-Match) plus a per-user IndexedDB cache (`user:<id>:book:<id>`)
 // that holds unsent edits until the server has them. Images live on the server as `asset:<uuid>`.
-import { ASSET_REF, DATA_URL, deepClone, mapStrings, parseDoc, type Doc, type DocStore } from '@bs/shared';
+import { ASSET_REF, DATA_URL, deepClone, mapStrings, parseDoc, type Doc, type DocStore, type LikeState } from '@bs/shared';
 import type { Engine } from '../core/engine';
 import { ApiError, api } from './api';
 import { fileToDataURL, IndexedDbDocStore, tx } from './IndexedDbDocStore';
 
 interface Cached { doc: Doc; base: number; dirty: boolean }
-interface Remote { version: number; doc: Doc }
+interface Remote { version: number; doc: Doc; likeCount?: number; unreadCount?: number; pendingCount?: number }
+/** The owner's letters waiting: unread, and public ones waiting for approval. */
+export interface LetterCounts { unread: number; pending: number }
 export type ConflictChoice = 'local' | 'server';
 const BACKOFF = [2e3, 5e3, 15e3, 30e3, 60e3];
 
@@ -24,7 +26,21 @@ export class CloudDocStore implements DocStore {
   private refs = new Set<string>();
   private afterAttach: (() => Promise<void>) | null = null;
 
-  constructor(readonly userId: string, readonly bookId: string, private ask: () => Promise<ConflictChoice>) { addEventListener('online', this.flush); }
+  private gotLikes: (n: number) => void = () => {};
+  private likeCount = new Promise<number>(res => { this.gotLikes = res; });
+
+  /** From every GET of the book (load, refresh); null until the first answer. */
+  letters: LetterCounts | null = null;
+  private letterSubs = new Set<() => void>();
+
+  constructor(readonly userId: string, readonly bookId: string, private ask: () => Promise<ConflictChoice>) { addEventListener('online', this.flush); addEventListener('visibilitychange', this.onVisible); }
+  /** The owner's view: the count only, from the GET /api/books/:id this store makes anyway (pending until the server answers once). */
+  async getLike(): Promise<LikeState> { return { count: await this.likeCount, liked: false, canToggle: false, reason: 'owner' }; }
+  onLetters(f: () => void) { this.letterSubs.add(f); return () => { this.letterSubs.delete(f); }; }
+  setLetters(c: LetterCounts) { this.letters = c; this.letterSubs.forEach(f => f()); }
+  private got(r: Remote) { this.gotLikes(r.likeCount ?? 0); this.setLetters({ unread: r.unreadCount ?? 0, pending: r.pendingCount ?? 0 }); }
+  // no polling (Neon scales to zero): the counts and a newer server copy come when the tab is looked at again
+  private onVisible = () => { if (document.visibilityState === 'visible' && this.engine && !this.closed) void this.refresh(); };
   private get key() { return `user:${this.userId}:book:${this.bookId}`; }
   /** Edits not yet on the server. */
   get dirty() { return this.seq !== this.sent; }
@@ -34,21 +50,25 @@ export class CloudDocStore implements DocStore {
     const c = await tx<Cached | undefined>('readonly', s => s.get(this.key)).catch(() => undefined);
     if (c) {
       const doc = parseDoc(c.doc); this.base = c.base; this.track(doc);
-      if (c.dirty) { this.latest = doc; this.seq++; this.afterAttach = this.flush; } // edits from an earlier offline session
+      // edits from an earlier offline session; refresh too so the owner's like count arrives (it never adopts while dirty)
+      if (c.dirty) { this.latest = doc; this.seq++; this.afterAttach = () => { void this.refresh(); return this.flush(); }; }
       else this.afterAttach = this.refresh;
       return doc;
     }
     const r = await api<Remote>(`/api/books/${this.bookId}`), doc = parseDoc(r.doc);
+    this.got(r);
     this.base = r.version; this.track(doc); await this.cache(doc, r.version, false);
     return doc;
   }
   /** Called once the engine has booted: remote copies and save status go through it from now on. */
   attach(engine: Engine) { this.engine = engine; void this.afterAttach?.(); this.afterAttach = null; }
   /** Stops syncing (logout / account deletion): nothing is written after this. */
-  close() { this.closed = true; clearTimeout(this.retry); removeEventListener('online', this.flush); }
+  close() { this.closed = true; clearTimeout(this.retry); removeEventListener('online', this.flush); removeEventListener('visibilitychange', this.onVisible); }
 
-  private refresh = async () => {
+  /** Server copy + counts (load, tab visible again, mailbox opened). */
+  refresh = async () => {
     const r = await api<Remote>(`/api/books/${this.bookId}`).catch(() => null); // offline: keep showing the cache
+    if (r) this.got(r);
     if (r && r.version > this.base && !this.dirty) this.adopt(r.doc, r.version);
   };
   /** Shows a server copy (newer version, restore, conflict "use server"): no save, pending edits dropped. */

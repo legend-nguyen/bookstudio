@@ -134,6 +134,75 @@ const toys: Record<string, ToyDef> = {
       const perch = at(new THREE.Mesh(new THREE.CylinderGeometry(.006, .006, .06, 5).rotateX(Math.PI / 2), matte(NAT.bark)), 0, .76, .12);
       return group(pole, box, r1, r2, hole, perch);
     } }),
+  fish: toy({ label: 'Cá bơi', icon: '🐟', props: { color: '#ff8a3c', fin: '#ffd9b0', speed: .7 }, fields: [C('color', 'Thân cá'), C('fin', 'Vây & đuôi'), ['speed', 'Tốc độ bơi', 'range', 0, 2, .05]],
+    build(p) {
+      // two fish chasing round a loop narrower than the river (RIVER_W), half under the water line; tails wag, noses bob
+      const body = matte(p.color, .6), fin = matte(p.fin, .7), dark = matte('#1d1a16', .5), pivot = new THREE.Group();
+      const spinners: Spinner[] = [{ obj: pivot, axis: 'y', speed: num(p.speed, .7) }];
+      const tailGeo = new THREE.ConeGeometry(.045, .07, 4).rotateZ(-Math.PI / 2).scale(1, 1, .25), finGeo = new THREE.ConeGeometry(.025, .05, 4).scale(1, 1, .3), eye = new THREE.SphereGeometry(.01, 6, 4);
+      for (const [r, a, s] of [[.27, 0, 1.4], [.15, Math.PI, 1.05]] as const) {
+        const b = new THREE.Mesh(new THREE.IcosahedronGeometry(.06, 1), body); b.scale.set(1.7, .8, .6);
+        const tail = at(group(at(new THREE.Mesh(tailGeo, fin), -.035, 0, 0)), -.09, 0, 0);
+        const f = at(group(b, tail, at(new THREE.Mesh(finGeo, fin), 0, .05, 0), at(new THREE.Mesh(eye, dark), .07, .012, .028), at(new THREE.Mesh(eye, dark), .07, .012, -.028)), r, .02, 0);
+        f.rotation.y = Math.PI / 2; f.scale.setScalar(s); // faces the way the pivot carries it (+x → -z)
+        const holder = group(f); holder.rotation.y = a; pivot.add(holder);
+        spinners.push({ obj: tail, axis: 'y', speed: 9 + s * 3, amp: .45 }, { obj: f, axis: 'z', speed: 2.5 + s, amp: .1 });
+      }
+      const g = group(pivot); g.userData.spinners = spinners;
+      return g;
+    } }),
+  birds: toy({ label: 'Chim bay', icon: '🕊', props: { color: '#3d5a78', belly: '#f6f0dc', height: 2.2 }, fields: [C('color', 'Lưng & cánh'), C('belly', 'Bụng'), ['height', 'Độ cao', 'range', .8, 3.5, .05]],
+    build(p) {
+      // one bird soaring a wide figure-eight over the toy's spot (the sun drops its shadow on the ground). Model faces +x, wings along ±z.
+      // Two-joint wings (outer lags the shoulder, sweeps back on the upstroke); flaps while climbing, glides on the way down; banks into turns, head stays level.
+      const smooth = (c: THREE.ColorRepresentation, r = .7) => new THREE.MeshStandardMaterial({ color: c, roughness: r });
+      const back = smooth(p.color), belly = smooth(p.belly), tips = matte(new THREE.Color(p.color).multiplyScalar(.6), .8), dark = smooth('#1d1a16', .3);
+      // thin plate from an (x, z) outline; k = ±1 mirrors it to the other side
+      const plate = (pts: [number, number][], k = 1) => new THREE.ExtrudeGeometry(new THREE.Shape(pts.map(([x, z]) => new THREE.Vector2(x, z * k))), { depth: .004, bevelEnabled: false }).rotateX(Math.PI / 2);
+      const body = new THREE.Mesh(new THREE.SphereGeometry(.05, 16, 12), back); body.scale.set(1.9, .78, .82);
+      const chest = at(new THREE.Mesh(new THREE.SphereGeometry(.046, 16, 12), belly), .012, -.012, 0); chest.scale.set(1.65, .62, .74);
+      const eye = new THREE.SphereGeometry(.0065, 8, 6);
+      const head = at(group(new THREE.Mesh(new THREE.SphereGeometry(.031, 14, 10), back), at(new THREE.Mesh(new THREE.ConeGeometry(.011, .034, 8).rotateZ(-Math.PI / 2), smooth(NAT.sun, .5)), .042, -.004, 0),
+        at(new THREE.Mesh(eye, dark), .02, .008, .022), at(new THREE.Mesh(eye, dark), .02, .008, -.022)), .085, .02, 0);
+      const tail = at(group(new THREE.Mesh(plate([[0, .016], [-.07, .035], [-.06, 0], [-.07, -.035], [0, -.016]]), back)), -.08, .004, 0);
+      const wings = ([1, -1] as const).map(k => {
+        const outer = at(group(new THREE.Mesh(plate([[.03, 0], [.012, .08], [-.02, .135], [-.035, .09], [-.035, 0]], k), tips)), 0, 0, k * .11);
+        const shoulder = at(group(new THREE.Mesh(plate([[.035, 0], [.03, .11], [-.035, .11], [-.045, 0]], k), back), outer), .005, .022, k * .025);
+        return [shoulder, outer, k] as const;
+      });
+      const bird = group(body, chest, head, tail, ...wings.map(w => w[0]));
+      bird.rotation.order = 'YXZ'; bird.scale.setScalar(1.3); // yaw, then roll about the body axis, then pitch
+      // The bird crosses the whole scene: a long oval over world x ∈ ±A (the floor is ±9, the overview shows about ±4.5), so it turns
+      // round off-screen; the toy's spot only sets its lane (z). Path time is eased (fast at the ends, slower over the book).
+      // Near the book (centred at the origin, |x| < 1.7, |z| < .55) each pass swings round it: the near pass well in front (seen from
+      // the camera, a bird 2+ up in front of the book would sit right over the pages); the far pass just behind, where the default sun
+      // (az 230°, el 48°: shadow ≈ .58·height toward +z) sweeps its shadow across the pages while the bird itself stays clear of them.
+      const H = num(p.height, 2.2), A = 8, B = 1.5, ph = Math.random() * Math.PI * 2, dir = Math.random() < .5 ? 1 : -1; // own beat and direction per bird
+      const ease = (a: number, b: number, x: number) => { const k = Math.max(0, Math.min(1, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
+      const lane = new THREE.Vector3(), q = new THREE.Quaternion(), e = new THREE.Euler();
+      const behind = -Math.max(1, .58 * H);
+      const path = (u: number): [number, number] => {
+        const x = A * Math.sin(u), z = lane.z + B * Math.cos(u), w = 1 - ease(1.5, 6, Math.abs(x)); // wide blend = gentle arc round the book
+        return [x, z + w * ((Math.cos(u) > 0 ? Math.max(z, 2.6) : behind) - z)];
+      };
+      const tick = (t: number) => {
+        g.updateWorldMatrix(true, false); lane.setFromMatrixPosition(g.matrixWorld);
+        const v = dir * t * .32 + ph, u = v - .25 * Math.sin(2 * v), h = .01 * dir;
+        const [x0, z0] = path(u - h), [x, z] = path(u), [x2, z2] = path(u + h); // finite differences along the direction of travel
+        const dx = (x2 - x0) / (2 * h * dir), dz = (z2 - z0) / (2 * h * dir), ddx = (x2 - 2 * x + x0) / (h * h), ddz = (z2 - 2 * z + z0) / (h * h);
+        const turn = (dz * ddx - dx * ddz) / (dx * dx + dz * dz), climb = dir * Math.cos(2 * u + 1); // heading rate (per path unit) and climb sign
+        const roll = -.7 * Math.tanh(turn * .4), flap = ease(-.15, .25, climb), f = t * 10 + ph, beat = Math.sin(f);
+        // world → this group's space (toy x / rotation / scale / hop undone)
+        bird.position.set(x, H + .25 * Math.sin(2 * u + 1) - .012 * flap * beat, z); g.worldToLocal(bird.position);
+        const yaw = Math.atan2(-dz, dx) - e.setFromQuaternion(g.getWorldQuaternion(q), 'YXZ').y;
+        bird.rotation.set(roll, yaw, Math.atan2(.5 * climb, Math.hypot(dx, dz))); // pitch follows the climb
+        head.rotation.x = -roll * .7; tail.rotation.x = -roll * .4;
+        const wUp = flap * (.1 + .7 * beat) + (1 - flap) * .08, tip = flap * .55 * Math.sin(f - 1) - (1 - flap) * .04, sweep = flap * .25 * (1 + Math.cos(f));
+        for (const [shoulder, outer, k] of wings) { shoulder.rotation.x = -k * wUp; outer.rotation.set(-k * tip, -k * sweep, 0); }
+      };
+      const g = group(bird); g.userData.tick = tick; tick(0);
+      return g;
+    } }),
 };
 export default toys;
 
@@ -148,8 +217,8 @@ export function defaultToys(): Toy[] {
     T('mushroom', 1.2, 1.35), T('mushroom', 2.35, -.95, 0, { props: { cap: NAT.sun } }), T('mushroom', -1.25, -1.5, 0, { props: { cap: '#d9782e' } }), T('mushroom', 1.45, 1.6, 1),
     T('signpost', 2.75, 1.2, -.4), T('birdhouse', 3.25, -.45, -.6), T('fox', 2.3, .35, 2.6),
     T('stones', 2.6, -2.0, .3), T('stones', 1.5, RIVER, Math.PI / 2, { props: { color: '#8c8f80' } }),
-    T('canoe', -.6, RIVER, .12),
+    T('canoe', -.6, RIVER, .12), T('fish', 3.0, RIVER), T('birds', 2.9, -.1),
   ];
 }
 /** A random spot on the grass round the book (never on the book, never in the river). */
-export const randomSpot = (): [number, number] => { const a = Math.random() * Math.PI * 2, r = 2.2 + Math.random() * 1.4; return [Math.cos(a) * r * 1.3, Math.sin(a) * r * .57]; };
+export const randomSpot = (): [number, number] => { const a = Math.random() * Math.PI * 2, r = 2.2 + Math.random() * 1.4; return [Math.cos(a) * r * 1.3, Math.sin(a) * r * .58]; }; // .58: ≥ .577 keeps r = 2.2 off the book at every angle, ≤ .583 keeps r = 3.6 out of the water

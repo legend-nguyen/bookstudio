@@ -2,7 +2,10 @@
 import { useEffect, useReducer, useState } from 'react';
 import { EditorController } from '../../core/editing/controller';
 import type { Tab } from '../../core/engine';
-import { AccountMenu, ShareButton } from '../Account';
+import { AccountMenu } from '../Account';
+import { useAccount } from '../auth';
+import { CloudDocStore } from '../../store/CloudDocStore';
+import { MailboxButton } from '../Letters';
 import { useDoc, useEngine } from '../engineContext';
 import { LogoMark } from '../LogoMark';
 import { useUi } from '../store';
@@ -27,7 +30,7 @@ export default function EditorShell() {
       {tab === 'page' ? <><Toolbox /><Inspector /></> : tab === 'scene' ? <><SceneToolbox /><SceneInspector /></> : <><SiteToolbox /><SiteInspector /></>}
       <StageLayer />
       <Pager />
-      <div className="scene-hint">Kéo đồ chơi để di chuyển · Shift + lăn chuột để xoay · Delete để xoá</div>
+      <div className="scene-hint">Kéo đồ chơi để di chuyển (hướng kéo: bảng phải) · Shift + lăn chuột để xoay · Delete để xoá</div>
       <div className="narrow-note" role="alert"><span className="big">💻</span>Hãy dùng máy tính để chỉnh sửa<button className="btn pri" onClick={() => ctl.exit()}>Xem thử ✓</button></div>
     </CtlContext.Provider>
   );
@@ -50,6 +53,7 @@ function TopBar() {
   const engine = useEngine(), ctl = useCtl(), { book, history } = engine;
   useDoc();
   const tab = useUi(s => s.tab), save = useUi(s => s.saveStatus), [, bump] = useReducer((n: number) => n + 1, 0);
+  const store = useAccount(s => s.store);
   return (
     <div className="ebar" id="ebar">
       <div className="ebar-l"><LogoMark /><b>Xưởng sách</b></div>
@@ -61,7 +65,7 @@ function TopBar() {
           onClick={() => { ctl.togglePlayAll(); bump(); }}>▶</button>
         <span className="save" id="saveState" role={save === 'error' ? 'button' : undefined} tabIndex={save === 'error' ? 0 : undefined}
           onClick={save === 'error' ? () => engine.saveSoon() : undefined}>{SAVE_TEXT[save]}</span>
-        <ShareButton />
+        {store instanceof CloudDocStore && <MailboxButton store={store} className="ib mb-ib" />}
         <AccountMenu />
         <button className="done" id="doneBtn" onClick={() => ctl.exit()}>Xem thử<span className="ic" aria-hidden>↗</span></button>
       </div>

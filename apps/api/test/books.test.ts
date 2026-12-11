@@ -38,9 +38,9 @@ describe('books CRUD', () => {
     const { call } = await signIn(app, 'a');
     const id = await createBook(call);
     const list = (await call({ url: '/api/books' })).json();
-    expect(list).toEqual([{ id, title: 'Bìa sách', themeKey: 'playroom', version: 1, updatedAt: expect.any(String), shared: false }]);
+    expect(list).toEqual([{ id, title: 'Bìa sách', themeKey: 'playroom', version: 1, updatedAt: expect.any(String), shared: false, likeCount: 0 }]);
     const got = (await call({ url: `/api/books/${id}` })).json();
-    expect(got).toMatchObject({ id, version: 1 });
+    expect(got).toMatchObject({ id, version: 1, likeCount: 0 });
     expect(got.doc).toEqual(parseDoc(defaultDoc()));
 
     const saved = await put(call, id, 1, withTitle('Nhật ký'));
@@ -267,7 +267,7 @@ describe('share links', () => {
     expect((await call({ url: '/api/books' })).json()[0].shared).toBe(true);
     const pub = await view(`/api/s/${t}`);
     expect(pub.headers['x-robots-tag']).toBe('noindex');
-    expect(Object.keys(pub.json())).toEqual(['title', 'themeKey', 'doc', 'publishedAt']);
+    expect(Object.keys(pub.json())).toEqual(['title', 'themeKey', 'doc', 'publishedAt', 'like', 'mailbox']);
     expect((pub.json().doc.pages as Pg[]).map(p => p.id)).toEqual(doc.pages.filter(p => !p.shareHidden).map(p => p.id));
     expect(pub.body).not.toContain(hidden);
     const img = await view(`/api/s/${t}/assets/${shown}`);

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Doc } from './types';
 
 const num = z.number(), str = z.string();
-const font = z.enum(['display', 'body', 'serif', 'mono', 'fun']);
+const font = z.enum(['display', 'body', 'serif', 'mono', 'fun', 'script', 'hand']);
 const base = {
   id: str, x: num, y: num, w: num, h: num,
   rot: num.default(0), opacity: num.default(1),
@@ -16,9 +16,9 @@ const text = { font: font.default('body'), size: num, weight: num.default(400) }
 export const ElementSchema = z.discriminatedUnion('type', [
   z.object({ ...base, ...text, type: z.literal('text'), text: str, color: str, align: z.enum(['left', 'center', 'right']).default('left'), italic: z.boolean().default(false), lh: num.default(1.15) }),
   z.object({ ...base, ...text, type: z.literal('button'), label: str, bg: str, fg: str, radius: num.default(999), borderW: num.default(0), href: str.default(''), borderC: str.optional(), italic: z.boolean().optional() }),
-  z.object({ ...base, type: z.literal('image'), src: str.default(''), fit: z.enum(['cover', 'contain']).default('cover'), radius: num.default(0), borderW: num.default(0), borderC: str.default('#ffffff') }),
+  z.object({ ...base, type: z.literal('image'), src: str.default(''), fit: z.enum(['cover', 'contain']).default('cover'), radius: num.default(0), borderW: num.default(0), borderC: str.default('#ffffff'), posX: num.optional(), posY: num.optional() }),
   z.object({ ...base, type: z.literal('sticker'), shape: str, color: str, color2: str.optional() }),
-  z.object({ ...base, ...text, type: z.literal('bubble'), text: str, bg: str, fg: str, tail: z.enum(['left', 'right', 'none']).default('left'), italic: z.boolean().optional(), lh: num.optional() }),
+  z.object({ ...base, ...text, type: z.literal('bubble'), text: str, bg: str, fg: str, tail: z.enum(['left', 'right', 'none']).default('left'), italic: z.boolean().optional(), lh: num.optional(), msgRef: str.optional() }),
   z.object({ ...base, type: z.literal('shape'), kind: z.enum(['rect', 'circle', 'blob']).default('rect'), fill: str.default('transparent'), radius: num.default(0), stroke: str.default('#000'), strokeW: num.default(0) }),
   z.object({ ...base, type: z.literal('toc'), font: font.default('display'), size: num, color: str, accent: str }),
 ]);
@@ -27,7 +27,7 @@ export const BackgroundSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('preset'), name: str }),
   z.object({ type: z.literal('color'), color: str }),
   z.object({ type: z.literal('gradient'), from: str, to: str, angle: num.default(90) }),
-  z.object({ type: z.literal('image'), src: str.default(''), dim: num.default(0) }),
+  z.object({ type: z.literal('image'), src: str.default(''), dim: num.default(0), posX: num.optional(), posY: num.optional() }),
 ]);
 
 const surface = { id: str, title: str.default(''), bg: BackgroundSchema.default({ type: 'color', color: '#FFF5E0' }), elements: z.array(ElementSchema) };
@@ -47,7 +47,7 @@ export const DocSchema = z.object({
   scene: z.object({ sunAzimuth: num.default(240), sunElevation: num.default(44), sunIntensity: num.default(1), motes: z.boolean().default(true) }),
   chat: z.object({
     enabled: z.boolean(), icon: z.enum(['bubble', 'smile', 'pinwheel', 'heart', 'wave', 'image']), iconImage: str.default(''), color: str,
-    title: str, greeting: str, replies: z.array(str).default([]), autoReply: str, side: z.enum(['left', 'right']).default('right'),
+    title: str, greeting: str, replies: z.array(str).default([]), autoReply: str, side: z.enum(['left', 'right']).default('right'), placeholder: str.optional(),
   }),
   cover: CoverSchema,
   pages: z.array(PageSchema),

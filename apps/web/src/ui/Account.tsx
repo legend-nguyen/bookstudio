@@ -1,16 +1,19 @@
 // Account chrome: sign-in button / avatar menu, "Sách của tôi" shelf, version history, share dialog, conflict and guest-upload dialogs.
 import type { Doc } from '@bs/shared';
-import { useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { THEMES } from '../themes';
 import { ApiError, api } from '../store/api';
 import { CloudDocStore } from '../store/CloudDocStore';
 import { createBook, deleteAccount, dismissGuestOffer, logout, openBook, signIn, uploadGuest, useAccount, type BookMeta } from './auth';
 import { useEngine } from './engineContext';
+import { Dialog } from './Dialog';
+import { ask, askText } from './ask';
 
 interface Revision { id: number; version: number; reason: 'autosave' | 'import' | 'restore' | 'conflict'; createdAt: string }
 const REASON: Record<Revision['reason'], string> = { autosave: 'Tự động lưu', import: 'Nhập từ tệp', restore: 'Trước khi khôi phục', conflict: 'Bản không được chọn khi xung đột' };
 const when = (s: string) => new Date(s).toLocaleString('vi-VN');
 const close = () => useAccount.setState({ panel: null });
+const Mailbox = lazy(() => import('./Mailbox')); // owner-only, so visitors and guests never load it
 
 /** Runs an async action with a busy flag; failures become a toast. */
 function useAction() {
@@ -22,16 +25,6 @@ function useAction() {
   return [busy, run] as const;
 }
 
-function Dialog({ title, onClose, children }: { title: string; onClose?: () => void; children: ReactNode }) {
-  return (
-    <div className="dlg-bg" onClick={e => { if (e.target === e.currentTarget) onClose?.(); }}>
-      <div className="dlg" role="dialog" aria-modal="true" aria-label={title}>
-        <h3>{title}{onClose && <button className="ib" aria-label="Đóng" onClick={onClose}>✕</button>}</h3>
-        {children}
-      </div>
-    </div>
-  );
-}
 
 export function AccountMenu() {
   const user = useAccount(s => s.user), cloud = useAccount(s => s.store) instanceof CloudDocStore, engine = useEngine();
@@ -65,7 +58,7 @@ function Shelf() {
   useEffect(() => { if (sharing === null) run(reload); }, [sharing]); // eslint-disable-line react-hooks/exhaustive-deps -- on open and after the share dialog (🔗)
 
   const rename = (b: BookMeta) => run(async () => {
-    const title = prompt('Tên sách', b.title)?.trim();
+    const title = (await askText('Tên sách', b.title))?.trim();
     if (!title || title === b.title) return;
     if (b.id === bookId) { engine.doc.cover.title = title; engine.markDirty(); engine.commit(); } // the open book saves itself
     else {
@@ -75,7 +68,7 @@ function Shelf() {
     setBooks(bs => bs && bs.map(x => (x.id === b.id ? { ...x, title } : x)));
   });
   const remove = (b: BookMeta) => run(async () => {
-    if (!confirm(`Xoá sách “${b.title}”? Sách sẽ biến mất khỏi kệ.`)) return;
+    if (!await ask(`Xoá sách “${b.title}”? Sách sẽ biến mất khỏi kệ.`, 'Xoá')) return;
     await api(`/api/books/${b.id}`, { method: 'DELETE' });
     const rest = (books ?? []).filter(x => x.id !== b.id);
     if (b.id === bookId) openBook(rest[0]?.id ?? await createBook('playroom'));
@@ -92,7 +85,7 @@ function Shelf() {
           )}
           {books.map(b => (
             <li key={b.id} className={b.id === bookId ? 'on' : ''}>
-              <span><b>{b.shared && <span title="Đang chia sẻ">🔗 </span>}{b.title || 'Chưa đặt tên'}</b><small>{THEMES[b.themeKey]?.name ?? b.themeKey} · {when(b.updatedAt)}</small></span>
+              <span><b>{b.shared && <span title="Đang chia sẻ">🔗 </span>}{b.title || 'Chưa đặt tên'}</b><small>{THEMES[b.themeKey]?.name ?? b.themeKey} · {when(b.updatedAt)} · <span aria-label={`${b.likeCount} lượt yêu thích`}>♥ {b.likeCount}</span>{b.unreadCount > 0 && <> · <span aria-label={`${b.unreadCount} thư chưa đọc`}>✉ {b.unreadCount}</span></>}</small></span>
               <button className="btn" disabled={busy || b.id === bookId} onClick={() => openBook(b.id)}>{b.id === bookId ? 'Đang mở' : 'Mở'}</button>
               <button className="btn" disabled={busy} onClick={() => useAccount.setState({ sharing: b.id })}>Chia sẻ</button>
               <button className="btn" disabled={busy} onClick={() => rename(b)}>Đổi tên</button>
@@ -117,7 +110,7 @@ function History() {
   useEffect(() => { run(() => api<Revision[]>(`/api/books/${store.bookId}/revisions`).then(setRevs)); }, [store]); // eslint-disable-line react-hooks/exhaustive-deps
   const restore = (r: Revision) => run(async () => {
     if (store.dirty) { engine.toast('Đang lưu thay đổi mới nhất, thử lại sau giây lát'); return; }
-    if (!confirm(`Khôi phục phiên bản lúc ${when(r.createdAt)}? Bản hiện tại vẫn được giữ trong lịch sử.`)) return;
+    if (!await ask(`Khôi phục phiên bản lúc ${when(r.createdAt)}? Bản hiện tại vẫn được giữ trong lịch sử.`, 'Khôi phục')) return;
     const b = await api<{ version: number; doc: Doc }>(`/api/books/${store.bookId}/revisions/${r.id}/restore`, { method: 'POST' });
     store.adopt(b.doc, b.version);
     close(); engine.toast('Đã khôi phục phiên bản ✓');
@@ -138,9 +131,10 @@ function History() {
 
 interface ShareState { enabled: boolean; url: string | null; autoUpdate: boolean; publishedVersion: number | null; publishedAt: string | null; hasUnpublishedChanges: boolean }
 
-/** "Chia sẻ" in the editor top bar: the open book's share dialog (guests get the sign-in prompt). */
+/** "Chia sẻ" in the site nav, next to sign-in: the open book's share dialog (guests get the sign-in prompt). */
 export function ShareButton() {
-  return <button className="btn share-btn" onClick={() => useAccount.setState({ sharing: useAccount.getState().bookId ?? '' })}>Chia sẻ</button>;
+  return <button className="btn share-btn" onClick={() => useAccount.setState({ sharing: useAccount.getState().bookId ?? '' })}>
+    <svg viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><circle cx="18" cy="5" r="2.5" /><circle cx="6" cy="12" r="2.5" /><circle cx="18" cy="19" r="2.5" /><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4" /></svg>Chia sẻ</button>;
 }
 
 function ShareDialog({ id }: { id: string }) {
@@ -169,7 +163,7 @@ function ShareDialog({ id }: { id: string }) {
           <label><input type="checkbox" checked={st.autoUpdate} disabled={busy} onChange={e => call('', { autoUpdate: e.target.checked })} /> Tự động cập nhật khi tôi sửa</label>
           <div className="btns">
             <button className="btn pri" disabled={busy} onClick={() => call('/publish')}>Cập nhật bản chia sẻ{st.hasUnpublishedChanges && <span className="badge">Có thay đổi chưa chia sẻ</span>}</button>
-            <button className="btn warn" disabled={busy} onClick={() => { if (confirm('Tạo link mới? Link cũ sẽ ngừng hoạt động ngay.')) call('/rotate'); }}>Tạo link mới</button>
+            <button className="btn warn" disabled={busy} onClick={() => void ask('Tạo link mới? Link cũ sẽ ngừng hoạt động ngay.', 'Tạo link mới').then(ok => { if (ok) call('/rotate'); })}>Tạo link mới</button>
           </div>
           {st.publishedAt && <p className="muted">Cập nhật lần cuối: {when(st.publishedAt)}</p>}
         </>}
@@ -198,7 +192,7 @@ export function AccountLayer() {
     </Dialog>
   );
   return <>
-    {panel === 'shelf' ? <Shelf /> : panel === 'history' ? <History /> : null}
+    {panel === 'shelf' ? <Shelf /> : panel === 'history' ? <History /> : panel === 'mailbox' ? <Suspense><Mailbox /></Suspense> : null}
     {sharing !== null && <ShareDialog id={sharing} />}
   </>;
 }

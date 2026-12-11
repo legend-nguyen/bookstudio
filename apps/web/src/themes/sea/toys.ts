@@ -123,6 +123,47 @@ const toys: Record<string, ToyDef> = {
       };
       return group(flop(-.07, .08), flop(.08, -.12));
     } }),
+  crab: toy({ label: 'Cua bò ngang', icon: '🦀', props: { color: '#ef5b3b' }, fields: [C('color', 'Màu mai')],
+    build(p) {
+      // faces +z (towards the camera), scuttles along x; every 8 s cycle it stops once, rears up and raises its snapping claws
+      const shell = paint(p.color, .5), dark = paint('#1d1d1d', .3);
+      const rod = (a: THREE.Vector3, b: THREE.Vector3, r: number) => {
+        const d = b.clone().sub(a), m = new THREE.Mesh(new THREE.CylinderGeometry(r, r * .8, d.length(), 8), shell);
+        m.position.copy(a).add(b).multiplyScalar(.5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()); return m;
+      };
+      const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+      const body = new THREE.Mesh(new THREE.SphereGeometry(.12, 24, 16), shell); body.scale.set(1.25, .5, .9);
+      const torso = group(body); torso.position.y = .08;
+      const legs: { g: THREE.Group; s: number; k: number }[] = [], arms: { g: THREE.Group; jaw: THREE.Group; s: number }[] = [];
+      for (const s of [-1, 1]) {
+        for (let k = 0; k < 4; k++) {
+          const g = group(rod(V(0, 0, 0), V(s * .09, .035, 0), .012), rod(V(s * .09, .035, 0), V(s * .15, -.07, 0), .01));
+          g.position.set(s * .11, .07, .045 - k * .035); legs.push({ g, s, k });
+        }
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(.017, 10, 8), dark); eye.position.set(s * .045, .08, .085);
+        torso.add(rod(V(s * .035, 0, .07), V(s * .045, .07, .085), .007), eye);
+        const jaw = group(new THREE.Mesh(new THREE.ConeGeometry(.013, .07, 8).rotateX(Math.PI / 2).translate(0, 0, .035), shell)); jaw.position.set(-s * .013, .025, .125);
+        const finger = new THREE.Mesh(new THREE.ConeGeometry(.015, .075, 8).rotateX(Math.PI / 2), shell); finger.position.set(s * .013, .025, .16);
+        const palm = new THREE.Mesh(new THREE.SphereGeometry(.036, 14, 10), shell); palm.scale.set(.85, .7, 1.3); palm.position.set(0, .025, .1);
+        const g = group(rod(V(0, 0, 0), V(0, .02, .07), .018), palm, finger, jaw); g.position.set(s * .1, 0, .06);
+        torso.add(g); arms.push({ g, jaw, s });
+      }
+      const rig = group(torso, ...legs.map(l => l.g)), A = .3;
+      const ease = (u: number) => u * u * (3 - 2 * u);
+      const tick = (t: number) => {
+        const f = t % 8, out = f < 3, back = f >= 4.5 && f < 7.5;
+        const u = out ? f / 3 : back ? (f - 4.5) / 3 : 0, walk = Math.sin(Math.PI * u); // 0 at both ends of a walk
+        rig.position.x = out ? -A + 2 * A * ease(u) : back ? A - 2 * A * ease(u) : f < 4.5 ? A : -A;
+        const r = f >= 3 && f < 4.5 ? Math.min(1, (f - 3) / .3, (4.5 - f) / .3) : 0; // threat pose envelope
+        torso.position.y = .08 + Math.abs(Math.sin(t * 14)) * .008 * walk + r * .02; torso.rotation.x = -.25 * r;
+        legs.forEach(({ g, s, k }) => { const ph = t * 16 + k * Math.PI / 2 + (s > 0 ? 0 : Math.PI);
+          g.rotation.set(0, -s * (1.5 - k) * .32 + Math.sin(ph) * .2 * walk, s * Math.max(0, Math.cos(ph)) * .35 * walk); });
+        arms.forEach(({ g, jaw, s }) => { g.rotation.set(.15 - r * 1.4, -s * .5 + s * r * .9, s * r * .2);
+          jaw.rotation.y = -s * (.12 + r * (.35 + .25 * Math.sin(t * 20))); });
+      };
+      tick(0);
+      const g = group(rig); g.userData.tick = tick; return g;
+    } }),
   sailboat: toy({ label: 'Thuyền buồm nhỏ', icon: '⛵', props: { hull: SEA.coral, sail: SEA.white, text: 'Hè' }, fields: [C('hull', 'Thân thuyền'), C('sail', 'Cánh buồm'), X('text', 'Chữ trên buồm')],
     build(p) {
       const hull = new THREE.Mesh(new THREE.SphereGeometry(.2, 20, 10, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), paint(p.hull, .35)); hull.scale.set(1.6, .6, .7);
@@ -139,6 +180,26 @@ const toys: Record<string, ToyDef> = {
       g.userData.spinners = spinners;
       return g;
     } }),
+  chair: toy({ label: 'Ghế bãi biển', icon: '🪑', props: { c1: SEA.coral, c2: SEA.white, frame: '#c8935a' }, fields: [C('c1', 'Sọc 1'), C('c2', 'Sọc 2'), C('frame', 'Khung gỗ')],
+    build(p) {
+      // folding deck chair, side profile in x–y (faces +x): two crossed rails per side, a striped sling sagging between the rungs
+      const W = .46, wood = paint(p.frame, .6), g = new THREE.Group();
+      const bar = (x0: number, y0: number, x1: number, y1: number, z: number) => {
+        const m = new THREE.Mesh(new THREE.BoxGeometry(Math.hypot(x1 - x0, y1 - y0), .035, .025), wood);
+        m.position.set((x0 + x1) / 2, (y0 + y1) / 2, z); m.rotation.z = Math.atan2(y1 - y0, x1 - x0); return m;
+      };
+      const rung = (x: number, y: number) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(.014, .014, W + .1, 8).rotateX(Math.PI / 2), wood); m.position.set(x, y, 0); return m; };
+      for (const s of [1, -1]) g.add(bar(.3, .015, -.36, .72, s * W / 2), bar(-.3, .015, .34, .32, s * (W / 2 + .03)));
+      g.add(rung(-.36, .72), rung(.34, .32), rung(.06, .29));
+      const curve = new THREE.CatmullRomCurve3([[-.355, .71], [-.24, .45], [-.08, .25], [.1, .21], [.26, .26], [.335, .32]].map(([x, y]) => new THREE.Vector3(x, y, 0)));
+      // plane u runs across the sling (stripes run along it), v is remapped onto the curve
+      const geo = new THREE.PlaneGeometry(W - .02, 1, 1, 30), pos = geo.attributes.position!;
+      for (let i = 0; i < pos.count; i++) { const q = curve.getPoint(pos.getY(i) + .5); pos.setXYZ(i, q.x, q.y, pos.getX(i)); }
+      geo.computeVertexNormals();
+      const [cv] = bands([p.c1, p.c2], 7);
+      g.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex(cv), side: THREE.DoubleSide, roughness: .85 })));
+      return g;
+    } }),
 };
 export default toys;
 
@@ -153,8 +214,9 @@ export function defaultToys(): Toy[] {
     T('surfboard', 3.3, 1.05, .45), T('lifering', 2.35, 1.25), T('flipflops', -1.15, 1.35, -.3),
     T('starfish', .35, 1.3, .4), T('starfish', -2.45, -.7, 1.1, { props: { color: SEA.sun } }), T('starfish', 2.2, -1.75, 2, { props: { color: '#ff9fb2' } }), T('starfish', -3.95, -.55, .6),
     T('shell', 1.25, 1.5, .3), T('shell', -.4, -1.3, -.5), T('shell', 1.0, -1.45, 2.1, { props: { color: '#fff3e6', ribs: SEA.ocean } }), T('shell', -3.7, 1.35, .8), T('shell', 3.95, .3, 1.4),
+    T('chair', 3.05, -1.75, 2.2), T('crab', .6, -1.95, -.15),
     T('sailboat', -1.4, -3.05, .2), T('sailboat', 2.3, -3.3, -.4, { props: { hull: SEA.ocean, text: 'Biển' } }),
   ];
 }
 /** A random spot on the sand around the book (never on the book, never in the water). */
-export const randomSpot = (): [number, number] => { const a = Math.random() * Math.PI * 2, r = 2.2 + Math.random() * 1.4; return [Math.cos(a) * r * 1.3, Math.sin(a) * r * .57]; };
+export const randomSpot = (): [number, number] => { const a = Math.random() * Math.PI * 2, r = 2.2 + Math.random() * 1.4; return [Math.cos(a) * r * 1.3, Math.sin(a) * r * .58]; }; // .58: ≥ .577 keeps r = 2.2 off the book at every angle, ≤ .583 keeps r = 3.6 out of the water

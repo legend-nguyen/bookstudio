@@ -1,6 +1,7 @@
 // THEME "Phòng chơi vui nhộn" — honey-pine floor, afternoon sun through a window, wooden toys.
 // Line-by-line port of legacy/src/themes/playroom.js (same numbers, same drawing order).
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { seeded, uid } from '@bs/shared';
 import type { Doc, Toy, ToyProps } from '@bs/shared';
 import { mkCanvas, rrect, type Ctx2D } from '../core/canvas';
@@ -239,6 +240,59 @@ const toys: Record<string, ToyDef> = {
       [-.05, .05].forEach(z => { const e = new THREE.Mesh(new THREE.SphereGeometry(.016, 12, 8), paint('#1d1209', .2)); e.position.set(.19, .36, z); g.add(e); });
       return g;
     } }),
+  phone: toy({ label: 'Điện thoại đồ chơi', icon: '☎️', props: { body: P.red, handset: P.blue, dial: P.cream, wheels: P.yellow }, fields: [C('body', 'Thân máy'), C('handset', 'Ống nghe'), C('dial', 'Mặt quay số'), C('wheels', 'Bánh xe')],
+    build(p) {
+      const g = new THREE.Group(), hm = paint(p.handset, .3), wm = paint(p.wheels, .4);
+      const body = new THREE.Mesh(new RoundedBoxGeometry(.44, .28, .34, 4, .07), paint(p.body, .35)); body.position.y = .19;
+      // rotary dial on the front face (local y → +z), rocking back and forth as if a finger dials
+      const dial = new THREE.Group(); dial.position.set(0, .19, .18); dial.rotation.x = Math.PI / 2;
+      dial.add(new THREE.Mesh(new THREE.CylinderGeometry(.095, .095, .02, 40), paint(p.dial, .3)));
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, .03, 24), paint(p.body, .35)); dial.add(cap);
+      const holeGeo = new THREE.CylinderGeometry(.014, .014, .024, 16), dots = [P.red, P.blue, P.yellow, P.green, P.purple];
+      for (let k = 0; k < 10; k++) { const a = k / 10 * Math.PI * 1.6, h = new THREE.Mesh(holeGeo, paint(dots[k % 5]!, .3)); h.position.set(Math.cos(a) * .065, .002, Math.sin(a) * .065); dial.add(h); }
+      // handset on two prongs; cups point down like an old receiver
+      const top = .33, prong = new THREE.BoxGeometry(.04, .03, .07);
+      [-.12, .12].forEach(x => { const m = new THREE.Mesh(prong, paint(p.body, .35)); m.position.set(x, top + .01, 0); g.add(m); });
+      const grip = new THREE.Mesh(new THREE.CapsuleGeometry(.032, .28, 6, 16), hm); grip.rotation.z = Math.PI / 2; grip.position.y = top + .06;
+      [-.17, .17].forEach(x => { const c = new THREE.Mesh(new THREE.CylinderGeometry(.055, .045, .05, 24), hm); c.position.set(x, top + .04, 0); g.add(c); });
+      ([[-.15, .17], [.15, .17], [-.15, -.17], [.15, -.17]] as const).forEach(([x, z]) => { const w = new THREE.Mesh(new THREE.CylinderGeometry(.055, .055, .03, 24), wm); w.rotation.x = Math.PI / 2; w.position.set(x, .055, z); g.add(w); });
+      // coiled cord: a helix wrapped round a curve from the handset to the body's side
+      const path = new THREE.QuadraticBezierCurve3(new THREE.Vector3(-.2, top + .04, 0), new THREE.Vector3(-.38, top + .02, .06), new THREE.Vector3(-.225, .2, 0));
+      const pts = Array.from({ length: 121 }, (_, i) => { const t = i / 120, q = path.getPoint(t), a = t * 44; return q.add(new THREE.Vector3(0, Math.cos(a) * .014, Math.sin(a) * .014)); });
+      const cord = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 240, .005, 6), hm);
+      g.add(body, dial, grip, cord);
+      const spinners: Spinner[] = [{ obj: dial, axis: 'y', speed: 1.3, amp: .9 }];
+      g.userData.spinners = spinners;
+      return g;
+    } }),
+  smartphone: toy({ label: 'Điện thoại thông minh', icon: '📱', props: { frame: P.blue, screen: '#1f4fb8' }, fields: [C('frame', 'Viền máy'), C('screen', 'Nền màn hình')],
+    build(p) {
+      // kids' play phone lying face up: rounded slab + a glowing screen of app icons (emoji glyphs, no labels)
+      const W = .42, L = .82, R = .07, w = W / 2, l = L / 2, sh = new THREE.Shape();
+      sh.moveTo(-w + R, -l); sh.lineTo(w - R, -l); sh.quadraticCurveTo(w, -l, w, -l + R); sh.lineTo(w, l - R); sh.quadraticCurveTo(w, l, w - R, l);
+      sh.lineTo(-w + R, l); sh.quadraticCurveTo(-w, l, -w, l - R); sh.lineTo(-w, -l + R); sh.quadraticCurveTo(-w, -l, -w + R, -l);
+      const body = new THREE.Mesh(new THREE.ExtrudeGeometry(sh, { depth: .02, bevelEnabled: true, bevelSize: .01, bevelThickness: .01, bevelSegments: 3 }).rotateX(-Math.PI / 2), paint(p.frame, .35)); body.position.y = .01;
+      const [cv, c] = mkCanvas(512, 1024), bg = c.createLinearGradient(0, 0, 0, 1024);
+      bg.addColorStop(0, p.screen); bg.addColorStop(1, '#6fb6ff');
+      c.fillStyle = p.frame; c.fillRect(0, 0, 512, 1024); c.fillStyle = bg; rrect(c, 0, 0, 512, 1024, 52); c.fill();
+      // status bar: signal, wifi, notch with camera, battery
+      c.fillStyle = '#fff'; [0, 1, 2, 3].forEach(i => c.fillRect(40 + i * 12, 46 - i * 6, 8, 10 + i * 6));
+      c.strokeStyle = '#fff'; c.lineWidth = 5; [10, 19, 28].forEach(r => { c.beginPath(); c.arc(120, 58, r, -Math.PI * .75, -Math.PI * .25); c.stroke(); });
+      c.fillStyle = '#111'; rrect(c, 181, 30, 150, 34, 17); c.fill(); c.fillStyle = '#3a4a6a'; c.beginPath(); c.arc(310, 47, 8, 0, 7); c.fill();
+      c.strokeStyle = '#fff'; c.lineWidth = 3; rrect(c, 410, 34, 54, 26, 5); c.stroke(); c.fillStyle = '#7dff8a'; c.fillRect(415, 39, 44, 16); c.fillStyle = '#fff'; c.fillRect(466, 41, 5, 12);
+      const apps = '🎵📅📚🎓🌙📖🔤🅰➕➖🎹📱✖➗🎨🔔😄😊📆🐾👷💬🥁🚗🌈🍉👪💡⏮⏯⏭🔦📷🔉🔊🔒'.match(/\p{Extended_Pictographic}\uFE0F?|./gu)!;
+      const tiles = [P.red, '#ff8fb1', P.yellow, '#ff9a3c', P.green, '#29b6a8', '#5aa8ff', P.purple, '#ffffff'];
+      c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = '50px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif';
+      apps.slice(0, 36).forEach((a, i) => {
+        const x = 64 + (i % 4) * 128, y = 140 + Math.floor(i / 4) * 98, g = c.createLinearGradient(0, y - 40, 0, y + 40);
+        g.addColorStop(0, '#ffffffaa'); g.addColorStop(.35, tiles[(i * 5) % tiles.length]!); g.addColorStop(1, tiles[(i * 5) % tiles.length]!);
+        c.fillStyle = 'rgba(0,0,0,.25)'; rrect(c, x - 40, y - 36, 80, 80, 20); c.fill(); c.fillStyle = g; rrect(c, x - 40, y - 40, 80, 80, 20); c.fill();
+        c.fillText(a, x, y + 3);
+      });
+      const map = tex(cv), screen = new THREE.Mesh(new THREE.PlaneGeometry(W - .03, (W - .03) * 2).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ map, emissive: '#ffffff', emissiveMap: map, emissiveIntensity: .35, roughness: .25 }));
+      screen.position.y = .0405;
+      const g = new THREE.Group(); g.add(body, screen); return g;
+    } }),
 };
 const T = (type: string, x: number, z: number, ry = 0, extra: { y?: number; props?: ToyProps } = {}): Toy =>
   ({ id: uid('t'), type, x, z, y: 0, ry, s: 1, ...extra, props: { ...toys[type]!.props, ...(extra.props || {}) } });
@@ -250,6 +304,7 @@ function defaultToys(): Toy[] {
     ...([[-1.2, 1.15], [-.55, 1.32], [.25, 1.2], [.9, 1.42], [1.55, 1.18], [2.05, .6]] as const).map(([x, z], i) => T('marble', x, z, 0, { props: { color: five[i % 5]! } })),
     T('plane', 1.75, -1.15, .7), T('ball', 2.95, -.15), T('arch', 2.75, -1.55, -.35), T('prism', 3.55, -1.05, .6),
     T('snail', 2.7, 1.05, Math.PI - .25), T('pinwheel', -3.3, -1.3, .3), T('duck', 3.7, .55, -2.4),
+    T('phone', 1.45, -1.9, -.3), T('smartphone', 2.2, -.45, -.35),
   ];
 }
 const randomSpot = (): [number, number] => { const a = Math.random() * Math.PI * 2, r = 2.2 + Math.random() * 1.4; return [Math.cos(a) * r * 1.3, Math.sin(a) * r * .7]; };
@@ -412,7 +467,8 @@ const playroom: Theme = {
   key: 'playroom', name: 'Phòng chơi vui nhộn', tagline: 'Sàn gỗ thông, nắng chiều, đồ chơi gỗ',
   preview: ['#6E3F18', '#F6BD22', '#E2452C', '#2B7CDC'],
   palette: P, swatches: SWATCHES,
-  ui: { accent: P.yellow, accentInk: P.ink, glass: 'rgba(255,245,224,.92)', ink: '#3a2210' },
+  ui: { accent: P.yellow, accentInk: P.ink, glass: 'rgba(255,245,224,.92)', ink: '#3a2210', bg: P.wood,
+    mailbox: { paper: 'notebook', cardBg: ['#FFE98A', '#FFC9D9', '#BFE6F7', '#CDEFB8'], cardBorder: 'rgba(58,34,16,.08)', accent: P.red, nameFont: 'fun', bodyFont: 'hand', decoration: 'pin' } },
   camera: { overviewEl: 56, openEl: 70 },
   buildEnvironment, toys, defaultToys, randomSpot, backgrounds, arts, stickers, defaultDoc,
 };

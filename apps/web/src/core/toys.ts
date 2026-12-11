@@ -54,6 +54,7 @@ export class ToyManager {
     for (const u of this.objs.values()) {
       if (u.hop > 0) { u.hop = Math.max(0, u.hop - dt * 1.7); const s = Math.sin((1 - u.hop) * Math.PI); u.inner.position.y = s * .2; u.inner.rotation.y += dt * 3 * s; }
       if (!paused) ((u.inner.userData.spinners ?? []) as Spinner[]).forEach(sp => { if (sp.amp) sp.obj.rotation[sp.axis] = Math.sin(this.clock * sp.speed) * sp.amp; else sp.obj.rotation[sp.axis] += sp.speed * dt; });
+      if (!paused) (u.inner.userData.tick as ((t: number) => void) | undefined)?.(this.clock);
     }
     if (this.ringFor) {
       const o = this.objs.get(this.ringFor);

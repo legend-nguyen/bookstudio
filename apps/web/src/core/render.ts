@@ -1,11 +1,11 @@
 // Draws a page (cover or inner page) of the document into a 2D canvas. Port of legacy/src/core/render.js —
 // same numbers, same drawing order. Hit testing moved to @bs/shared (geometry.ts).
-import type { Anim, Background, Doc, Element, FontKey, Surface, TocElement } from '@bs/shared';
+import { expandTokens, type Anim, type Background, type Doc, type Element, type FontKey, type Surface, type TocElement } from '@bs/shared';
 import type { Theme } from '../themes/types';
 import { rrect, type Ctx2D } from './canvas';
 
-export const FONTS: Record<FontKey, string> = { display: '"Inter Tight"', body: 'Inter', serif: '"Playfair Display"', mono: '"JetBrains Mono"', fun: '"Baloo 2"' };
-export const FONT_OPTIONS: [FontKey, string][] = [['display', 'Inter Tight · đậm'], ['body', 'Inter · thường'], ['serif', 'Playfair · nghiêng'], ['mono', 'JetBrains Mono'], ['fun', 'Baloo 2 · vui nhộn']];
+export const FONTS: Record<FontKey, string> = { display: '"Inter Tight"', body: 'Inter', serif: '"Playfair Display"', mono: '"JetBrains Mono"', fun: '"Baloo 2"', script: '"Dancing Script"', hand: '"Patrick Hand"' };
+export const FONT_OPTIONS: [FontKey, string][] = [['display', 'Inter Tight · đậm'], ['body', 'Inter · thường'], ['serif', 'Playfair · nghiêng'], ['mono', 'JetBrains Mono'], ['fun', 'Baloo 2 · vui nhộn'], ['script', 'Dancing Script · viết tay'], ['hand', 'Patrick Hand · ghi chú']];
 export const ANIMS: [Anim, string][] = [['none', 'Không'], ['float', 'Lơ lửng'], ['wiggle', 'Lắc lư'], ['spin', 'Xoay tròn'], ['pulse', 'Nhịp đập'], ['bounce', 'Nảy']];
 interface FontSpec { italic?: boolean | undefined; weight?: number | undefined; size: number; font?: FontKey | undefined }
 export const fontCss = (o: FontSpec, scale = 1) => `${o.italic ? 'italic ' : ''}${o.weight || 400} ${o.size * scale}px ${(o.font && FONTS[o.font]) || FONTS.body}`;
@@ -20,7 +20,7 @@ export interface RenderCtx {
 }
 
 /** Resolves when the page fonts are loaded, or after 2.5 s at most (legacy boot). */
-const FONT_PROBES = ['800 40px "Inter Tight"', '400 20px Inter', 'italic 400 30px "Playfair Display"', '500 14px "JetBrains Mono"', '700 30px "Baloo 2"'];
+const FONT_PROBES = ['800 40px "Inter Tight"', '400 20px Inter', 'italic 400 30px "Playfair Display"', '500 14px "JetBrains Mono"', '700 30px "Baloo 2"', '600 30px "Dancing Script"', '400 30px "Patrick Hand"'];
 export const fontsReady = () => Promise.race([
   Promise.all(FONT_PROBES.map(f => document.fonts.load(f, 'Aă'))),
   new Promise(r => setTimeout(r, 2500)),
@@ -74,7 +74,7 @@ function drawText(c: Ctx2D, el: TextSpec, x: number, y: number, w: number, color
   c.font = fontCss(el); c.fillStyle = color ?? el.color ?? ''; c.textBaseline = 'middle';
   c.textAlign = el.align || 'left';
   const lh = el.size * (el.lh || 1.15), ax = el.align === 'center' ? x + w / 2 : el.align === 'right' ? x + w : x;
-  wrapLines(c, el.text, w).forEach((l, i) => c.fillText(l, ax, y + i * lh + lh / 2));
+  wrapLines(c, expandTokens(el.text, new Date()), w).forEach((l, i) => c.fillText(l, ax, y + i * lh + lh / 2));
   c.textAlign = 'left';
 }
 
@@ -91,14 +91,16 @@ export function drawBackground(c: Ctx2D, bg: Background | undefined, w: number, 
   } else if (bg.type === 'image') {
     c.fillStyle = '#FFF5E0'; c.fillRect(0, 0, w, h);
     const im = getImage(bg.src, ctx.assetUrl);
-    if (im) fitImage(c, im, 0, 0, w, h, 'cover');
+    if (im) fitImage(c, im, 0, 0, w, h, 'cover', bg.posX, bg.posY);
     if (bg.dim) { c.fillStyle = `rgba(0,0,0,${bg.dim})`; c.fillRect(0, 0, w, h); }
   } else { c.fillStyle = bg.color || '#FFF5E0'; c.fillRect(0, 0, w, h); }
 }
-function fitImage(c: Ctx2D, im: HTMLImageElement, x: number, y: number, w: number, h: number, fit: 'cover' | 'contain') {
+/** cover: px/py pick which part of the overflow shows (0 = left/top, 1 = right/bottom); contain stays centred. */
+export function fitImage(c: Ctx2D, im: HTMLImageElement, x: number, y: number, w: number, h: number, fit: 'cover' | 'contain', px = .5, py = .5) {
   const iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height;
   const k = fit === 'contain' ? Math.min(w / iw, h / ih) : Math.max(w / iw, h / ih);
-  c.drawImage(im, x + (w - iw * k) / 2, y + (h - ih * k) / 2, iw * k, ih * k);
+  if (fit === 'contain') px = py = .5;
+  c.drawImage(im, x + (w - iw * k) * px, y + (h - ih * k) * py, iw * k, ih * k);
 }
 
 /* ---------- elements ---------- */
@@ -120,7 +122,7 @@ function drawEl(c: Ctx2D, el: Element, ctx: RenderCtx) {
       c.fillStyle = el.bg; rrect(c, 0, 0, w, h, el.radius ?? 999); c.fill();
       if (el.borderW) { c.strokeStyle = el.borderC || el.fg; c.lineWidth = el.borderW; c.stroke(); }
       c.font = fontCss(el); c.fillStyle = el.fg; c.textAlign = 'center'; c.textBaseline = 'middle';
-      c.fillText(el.label, w / 2, h / 2 + 1); c.textAlign = 'left'; break;
+      c.fillText(expandTokens(el.label, new Date()), w / 2, h / 2 + 1); c.textAlign = 'left'; break;
     }
     case 'image': {
       c.save(); rrect(c, 0, 0, w, h, el.radius || 0); c.clip();
@@ -129,7 +131,7 @@ function drawEl(c: Ctx2D, el: Element, ctx: RenderCtx) {
         if (art) { const k = Math.max(w / 980, h / 596); c.translate((w - 980 * k) / 2, (h - 596 * k) / 2); c.scale(k, k); art.draw(c, 980, 596, ctx.t ?? 1.4); }
       } else {
         const im = getImage(el.src, ctx.assetUrl);
-        if (im) fitImage(c, im, 0, 0, w, h, el.fit || 'cover');
+        if (im) fitImage(c, im, 0, 0, w, h, el.fit || 'cover', el.posX, el.posY);
         else {
           c.fillStyle = 'rgba(110,63,24,.08)'; c.fillRect(0, 0, w, h);
           c.setLineDash([10, 8]); c.strokeStyle = 'rgba(110,63,24,.45)'; c.lineWidth = 3; rrect(c, 6, 6, w - 12, h - 12, Math.max(0, (el.radius || 0) - 4)); c.stroke(); c.setLineDash([]);

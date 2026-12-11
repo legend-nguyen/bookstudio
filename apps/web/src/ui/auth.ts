@@ -1,21 +1,22 @@
 // Who is signed in and which DocStore the engine uses: guest = IndexedDbDocStore, user = CloudDocStore(bookId).
-import { parseDoc, type DocStore } from '@bs/shared';
+import { parseDoc, type DocStore, type LikeState } from '@bs/shared';
 import { create } from 'zustand';
 import { getTheme } from '../themes';
 import { ApiError, api } from '../store/api';
 import { CloudDocStore, clearGuest, guestExport, wipeUserCache, type ConflictChoice } from '../store/CloudDocStore';
 import { IndexedDbDocStore } from '../store/IndexedDbDocStore';
-import { SharedDocStore } from '../store/SharedDocStore';
+import { SharedDocStore, type MailboxInfo } from '../store/SharedDocStore';
+import { ask } from './ask';
 
 export interface User { id: string; email: string; name: string | null; avatarUrl: string | null }
-export interface BookMeta { id: string; title: string; themeKey: string; version: number; updatedAt: string; shared: boolean }
+export interface BookMeta { id: string; title: string; themeKey: string; version: number; updatedAt: string; shared: boolean; likeCount: number; unreadCount: number; pendingCount: number }
 
 interface AccountState {
   user: User | null;
   /** null until /api/me has answered (and after logout, until the reload). */
   store: DocStore | null;
   bookId: string | null;
-  panel: 'shelf' | 'history' | null;
+  panel: 'shelf' | 'history' | 'mailbox' | null;
   /** Set while the 409 dialog is open: call with the user's choice. */
   conflict: ((c: ConflictChoice) => void) | null;
   /** This device has a guest book that can still be uploaded. */
@@ -64,8 +65,9 @@ export function signIn() {
 export async function initShared(token: string) {
   const meta = document.createElement('meta'); meta.name = 'robots'; meta.content = 'noindex'; document.head.append(meta);
   try {
-    const r = await api<{ doc: unknown }>(`/api/s/${encodeURIComponent(token)}`);
-    useAccount.setState({ store: new SharedDocStore(token, parseDoc(r.doc)) });
+    // who is reading decides the letters panel (write / "Thư của tôi" vs. the Google sign-in link); a failure = logged out
+    const [r, user] = await Promise.all([api<{ doc: unknown; like: LikeState; mailbox: MailboxInfo }>(`/api/s/${encodeURIComponent(token)}`), api<User>('/api/me').catch(() => null)]);
+    useAccount.setState({ user, store: new SharedDocStore(token, parseDoc(r.doc), r.like, r.mailbox) });
   } catch (e) {
     useAccount.setState({ sharedError: e instanceof ApiError && e.status === 404 ? 'Link này không còn được chia sẻ' : 'Không tải được sách, thử lại sau nhé' });
   }
@@ -104,13 +106,13 @@ async function leave(user: User) {
 }
 export async function logout() {
   const s = useAccount.getState().store;
-  if (s instanceof CloudDocStore && s.dirty && !confirm('Còn thay đổi chưa lưu lên máy chủ — đăng xuất bây giờ sẽ mất chúng. Vẫn đăng xuất?')) return;
+  if (s instanceof CloudDocStore && s.dirty && !await ask('Còn thay đổi chưa lưu lên máy chủ — đăng xuất bây giờ sẽ mất chúng. Vẫn đăng xuất?', 'Đăng xuất')) return;
   await api('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
   await leave(me());
 }
 export async function deleteAccount() {
-  if (!confirm('Xoá tài khoản sẽ xoá VĨNH VIỄN tất cả sách, ảnh và lịch sử phiên bản của bạn trên máy chủ. Tiếp tục?')) return;
-  if (!confirm('Chắc chắn chưa? Không thể khôi phục sau khi xoá.')) return;
+  if (!await ask('Xoá tài khoản sẽ xoá VĨNH VIỄN tất cả sách, ảnh và lịch sử phiên bản của bạn trên máy chủ. Tiếp tục?', 'Tiếp tục')) return;
+  if (!await ask('Chắc chắn chưa? Không thể khôi phục sau khi xoá.', 'Xoá tài khoản')) return;
   await api('/api/me', { method: 'DELETE' });
   await leave(me());
 }
