@@ -10,7 +10,7 @@
     "dev": "node scripts/dev.mjs",
     "dev:web": "npm run dev -w @bs/web",
     "dev:api": "npm run dev -w @bs/api",
-    "build": "npm run build -w @bs/web",
+    "build": "npm run build -w @bs/web && node -e \"import('node:fs').then(f=>{f.rmSync('dist',{recursive:true,force:true});f.cpSync('apps/web/dist','dist',{recursive:true})})\"",
     "preview": "npm run preview -w @bs/web",
     "typecheck": "tsc -b && tsc -p tests",
     "db:generate": "npm run db:generate -w @bs/api",
