@@ -12,3 +12,4 @@ dist/
 brand/_font/
 brand/renders/
 brand/logo-concepts/renders/
+.vercel/

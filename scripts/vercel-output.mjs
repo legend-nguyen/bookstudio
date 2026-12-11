@@ -1,0 +1,22 @@
+// After `npm run build`: writes .vercel/output (Vercel Build Output API v3) = static web from dist/ + the Fastify API as one
+// Node function at /api, so `/api/*` works on Vercel (vercel.json alone only served the static site → 404 on Google login).
+import { build } from 'esbuild';
+import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+
+const out = '.vercel/output', fn = out + '/functions/api.func';
+rmSync(out, { recursive: true, force: true });
+cpSync('dist', out + '/static', { recursive: true });
+mkdirSync(fn, { recursive: true });
+await build({
+  entryPoints: ['apps/api/src/vercel.ts'], outfile: fn + '/index.mjs', bundle: true, platform: 'node', format: 'esm', target: 'node22',
+  external: ['pg-native'], // optional native driver pg only requires for `pg.native`
+  // bundled CJS deps call require() for node builtins
+  banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+});
+writeFileSync(fn + '/.vc-config.json', JSON.stringify({ runtime: 'nodejs22.x', handler: 'index.mjs', launcherType: 'Nodejs', shouldAddHelpers: false }));
+writeFileSync(fn + '/package.json', '{"type":"module"}');
+writeFileSync(out + '/config.json', JSON.stringify({
+  version: 3,
+  routes: [{ handle: 'filesystem' }, { src: '/api(/.*)?', dest: '/api' }, { src: '/(.*)', dest: '/index.html' }], // SPA fallback (/s/<token>, deep links)
+}, null, 1));
+console.log('vercel output ready:', out);

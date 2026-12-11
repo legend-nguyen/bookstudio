@@ -14,7 +14,7 @@ fixtures/          frozen JSON docs in the old export format (test data; edit by
 packages/shared/   @bs/shared — document types, zod schemas, constants, pure helpers (no DOM, no three)
 apps/web/          Vite React app (`npm run dev` → :5173): src/core (Engine, Book, ToyManager, renderPage), src/themes, src/store, src/ui (React chrome + zustand store fed by engine events)
 apps/api/          Fastify + Drizzle + pg on Neon (:3000; Vite proxies /api). buildApp(config, {google}) for tests; migrations in apps/api/drizzle
-scripts/           repo tooling (dev.mjs)
+scripts/           repo tooling (dev.mjs; vercel-output.mjs = Vercel deploy: dist/ + the API bundled as one function at /api)
 tests/             vitest (node; canvas via tests/stubCtx.ts)
 ```
 Commands: `npm run dev` (web + api), `npm run db:migrate|db:migrate:test|db:check|db:generate|assets:gc|stats:maintain`, `npm run build`, `npm run typecheck` (tsc -b over all projects),
