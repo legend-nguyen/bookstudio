@@ -38,7 +38,7 @@ export function SoundToolbox() {
       <div className="sec"><h3>🎵 Nhạc nền</h3>
         <ToggleField label="Bật nhạc nền" b={bind(m, 'enabled', onSet)} />
         <ToggleField label="Tự phát khi mở bìa sách" b={bind(m, 'startOnOpen', onSet)} />
-        <SelectField label="Cách phát" b={bind(m, 'mode', onSet)} opts={[['one', 'Lặp 1 bài'], ['loop', 'Lặp danh sách'], ['shuffle', 'Ngẫu nhiên']]} seg />
+        <SelectField label="Cách phát" b={bind(m, 'mode', onSet)} opts={[['one', 'Lặp 1 bài'], ['loop', 'Lặp tất cả'], ['shuffle', 'Ngẫu nhiên']]} seg />
         <NumberField label="Âm lượng" b={bind(m, 'volume', onSet)} min={0} max={1} step={.05} def={.5} />
       </div>
       <div className="sec"><h3>Danh sách phát <small>kéo để đổi thứ tự</small></h3>

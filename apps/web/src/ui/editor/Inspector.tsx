@@ -103,7 +103,7 @@ function ElementPanel({ el }: { el: Element }) {
   </>;
   const g = f<Element>(el);
   return <>
-    <div className="sec"><h3>{ic} {lab} <small>{sel.surf === 'cover' ? 'trên bìa' : 'trang ' + (engine.book.pageIndex(sel.surf!) + 1)}</small></h3>{body}</div>
+    <div className="sec"><h3>{ic} {lab} <button className="back" title="Về cài đặt trang (Esc)" onClick={() => ctl.select(sel.surf, null)}>← {sel.surf === 'cover' ? 'Bìa sách' : 'Trang ' + (engine.book.pageIndex(sel.surf!) + 1)}</button></h3>{body}</div>
     <div className="sec"><h3>Vị trí & chuyển động</h3>
       <div className="xy">{([['x', 'X'], ['y', 'Y'], ['w', 'Rộng'], ['h', 'Cao']] as const).map(([k, l]) => <NumberField key={k} kind="number" label={l} b={g(k)} />)}</div>
       <NumberField label="Xoay" b={g('rot')} min={-180} max={180} />
