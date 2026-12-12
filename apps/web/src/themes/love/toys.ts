@@ -80,7 +80,7 @@ const toys: Record<string, ToyDef> = {
       const arm = mesh(merge([cyl(.02, .024, .04, .19, .12, -.13, '#BDB6AC', 12), [new THREE.CylinderGeometry(.005, .005, .23, 6).rotateX(Math.PI / 2).rotateY(.5).translate(.14, .145, -.03), '#BDB6AC'], rb(.02, .015, .035, .09, .14, .07, L.ink, .004)]), vc(.3));
       // smoked dust cover, propped open on its back hinge
       const lid = at(group(mesh(new RoundedBoxGeometry(.5, .07, .38, 2, .01).translate(0, -.035, .19), glass('#2A2624', .12))), 0, .1, -.19); lid.rotation.x = -1.5;
-      const spinners: Spinner[] = [{ obj: platter, axis: 'y', speed: -3.5 * num(p.speed, 1) }]; // ~33 rpm at 1
+      const spinners: Spinner[] = [{ obj: platter, axis: 'y', speed: -3.5 * num(p.speed, 1), music: true }]; // ~33 rpm at 1
       const g = group(base, platter, arm, lid); g.userData.spinners = spinners; return g;
     } }),
   plant: toy({ label: 'Cây bàng Singapore', icon: '🪴', props: { pot: '#B8673F', size: 1 }, fields: [C('pot', 'Màu chậu'), R('size', 'Kích thước', .4, 2, .05)],

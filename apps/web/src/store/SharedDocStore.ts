@@ -1,6 +1,7 @@
 // Share-link viewer (/s/<token>): the published copy, read-only. Nothing is written anywhere (no IndexedDB, no server) except a like.
-import { parseDoc, type Doc, type DocStore, type LikeState } from '@bs/shared';
+import { parseDoc, type Doc, type DocStore, type LikeState, type TrackRef } from '@bs/shared';
 import { api } from './api';
+import { signedSource } from './audioLibrary';
 
 /** What GET /api/s/:token says about letters: is the public guestbook on, and how many letters it shows. */
 export interface MailboxInfo { guestbookEnabled: boolean; publicCount: number }
@@ -24,4 +25,7 @@ export class SharedDocStore implements DocStore {
   removeAsset() {}
   async exportDoc(doc: Doc) { return doc; }
   async importDoc(json: unknown) { return parseDoc(json); }
+  // only songs the owner confirmed the rights to (the server checks); a guest's device-local songs never leave that device
+  async trackSource(ref: TrackRef) { return ref.startsWith('audio:') ? signedSource(`${this.url}/audio/${ref.slice(6)}/url`).catch(() => null) : null; }
+  saveGain() {}
 }

@@ -5,9 +5,10 @@ import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { App } from './app';
 import { pgAssetStorage } from './assets';
+import { audioIds, keepTracks, readyTracks } from './audio';
 import { meta, notFound, owned, Params, UUID } from './books';
 import type { Tx } from './db';
-import { assets, bookShares, bookStats, books } from './db/schema';
+import { assets, audioTracks, bookShares, bookStats, books } from './db/schema';
 import { letterRoutes } from './letters';
 import { likeRoutes } from './likes/likes';
 
@@ -15,10 +16,14 @@ const TOKEN = /^[\w-]{16,64}$/;
 const newToken = () => randomBytes(16).toString('base64url');
 const publicLimit = (max: number) => ({ rateLimit: { max, timeWindow: '1 minute' } });
 
-/** Copies `doc` (hidden pages removed) into the share. `auto`: only when the share auto-updates (after a save). */
-export const publish = (t: Tx, bookId: string, doc: Doc, version: number, auto = false) =>
-  t.update(bookShares).set({ publishedDoc: publishedDoc(doc), publishedVersion: version, publishedAt: sql`now()`, updatedAt: sql`now()` })
+/** Copies `doc` into the share: hidden pages removed, and uploaded songs whose rights the owner has not confirmed (and
+ *  device-local guest songs) left out — those pages fall back to the playlist / theme music. `auto`: only when the share
+ *  auto-updates (after a save). */
+export async function publish(t: Tx, bookId: string, doc: Doc, version: number, auto = false) {
+  const pub = publishedDoc(doc), owner = sql`(select ${books.ownerId} from ${books} where ${books.id} = ${bookId})`;
+  return t.update(bookShares).set({ publishedDoc: keepTracks(pub, await readyTracks(t, owner, audioIds(pub), true), true), publishedVersion: version, publishedAt: sql`now()`, updatedAt: sql`now()` })
     .where(and(eq(bookShares.bookId, bookId), auto ? eq(bookShares.autoUpdate, true) : undefined));
+}
 
 export function shareRoutes(app: App) {
   const { db, tx, config } = app;
@@ -102,6 +107,19 @@ export function shareRoutes(app: App) {
       .from(bookShares).innerJoin(books, eq(books.id, bookShares.bookId)).leftJoin(bookStats, eq(bookStats.bookId, books.id)).where(live(req.params.token));
     if (!s?.doc) throw notFound();
     return { ...meta(s.doc), doc: s.doc, publishedAt: s.publishedAt, like: likes.view(user, jar, s), mailbox: { guestbookEnabled: s.guestbookEnabled, publicCount: s.publicCount } };
+  });
+
+  // a song of the published copy: ready, rights confirmed, owned by the book's owner; anything else is the same 404
+  app.get('/api/s/:token/audio/:trackId/url', { config: publicLimit(120), schema: { params: TokenParams.extend({ trackId: z.string() }) } }, async (req, reply) => {
+    reply.header('X-Robots-Tag', 'noindex').header('Cache-Control', 'no-store');
+    const { trackId } = req.params;
+    if (!app.storage || !UUID.test(trackId)) throw notFound();
+    const [a] = await db.select({ key: audioTracks.storageKey, title: audioTracks.title, artist: audioTracks.artist, gainDb: audioTracks.gainDb }).from(bookShares)
+      .innerJoin(books, eq(books.id, bookShares.bookId))
+      .innerJoin(audioTracks, and(eq(audioTracks.id, trackId), eq(audioTracks.ownerId, books.ownerId), eq(audioTracks.status, 'ready'), isNotNull(audioTracks.rightsConfirmedAt)))
+      .where(and(live(req.params.token), sql`strpos(${bookShares.publishedDoc}::text, ${`"audio:${trackId}"`}) > 0`));
+    if (!a) throw notFound();
+    return { ...(await app.storage.presignGet(a.key)), title: a.title, artist: a.artist, gainDb: a.gainDb };
   });
 
   app.get('/api/s/:token/assets/:assetId', { config: publicLimit(600), schema: { params: TokenParams.extend({ assetId: z.string() }) } }, async (req, reply) => {

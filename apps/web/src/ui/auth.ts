@@ -1,8 +1,9 @@
 // Who is signed in and which DocStore the engine uses: guest = IndexedDbDocStore, user = CloudDocStore(bookId).
-import { parseDoc, type DocStore, type LikeState } from '@bs/shared';
+import { mapTracks, parseDoc, type DocStore, type LikeState, type TrackRef } from '@bs/shared';
 import { create } from 'zustand';
 import { getTheme } from '../themes';
 import { ApiError, api } from '../store/api';
+import { cloudAudio, forgetLocal, localAudio, moveLocalToCloud } from '../store/audioLibrary';
 import { CloudDocStore, clearGuest, guestExport, wipeUserCache, type ConflictChoice } from '../store/CloudDocStore';
 import { IndexedDbDocStore } from '../store/IndexedDbDocStore';
 import { SharedDocStore, type MailboxInfo } from '../store/SharedDocStore';
@@ -33,18 +34,21 @@ export const useAccount = create<AccountState>(() => ({ user: null, store: null,
 const LAST = (u: User) => `bs:lastBook:${u.id}`, ASKED = (u: User) => `bs:guestAsked:${u.id}`;
 const askConflict = () => new Promise<ConflictChoice>(res => useAccount.setState({ conflict: c => { useAccount.setState({ conflict: null }); res(c); } }));
 const me = () => useAccount.getState().user!;
+/** GET /api/me answers 204 (no body) when signed out. */
+const getMe = async () => await api<User | undefined>('/api/me').catch(() => null) ?? null;
 
 export async function initAccount() {
-  const user = await api<User>('/api/me').catch(() => null); // 401, offline or no API: guest
-  if (!user) { useAccount.setState({ store: new IndexedDbDocStore() }); return; }
-  useAccount.setState({ user });
+  const user = await getMe(); // signed out, offline or no API: guest
+  // the user's own songs (titles for the player, the editor's library, the share dialog): loaded once, refreshed by the editor
+  if (!user) { useAccount.setState({ store: new IndexedDbDocStore() }); void localAudio.list(); return; }
+  useAccount.setState({ user }); void cloudAudio.list().catch(() => undefined);
   try {
     const last = localStorage.getItem(LAST(user));
     const books = await api<BookMeta[]>('/api/books');
     openBook(books.find(b => b.id === last)?.id ?? books[0]?.id ?? await createBook('playroom'));
   } catch (e) {
     console.error('[book-studio] Không mở được sách trên máy chủ — dùng sách trên máy này.', e);
-    useAccount.setState({ user: null, store: new IndexedDbDocStore() });
+    useAccount.setState({ user: null, store: new IndexedDbDocStore() }); void localAudio.list();
     return;
   }
   // the guest book exists only once it has been edited (the engine saves on commit)
@@ -66,7 +70,7 @@ export async function initShared(token: string) {
   const meta = document.createElement('meta'); meta.name = 'robots'; meta.content = 'noindex'; document.head.append(meta);
   try {
     // who is reading decides the letters panel (write / "Thư của tôi" vs. the Google sign-in link); a failure = logged out
-    const [r, user] = await Promise.all([api<{ doc: unknown; like: LikeState; mailbox: MailboxInfo }>(`/api/s/${encodeURIComponent(token)}`), api<User>('/api/me').catch(() => null)]);
+    const [r, user] = await Promise.all([api<{ doc: unknown; like: LikeState; mailbox: MailboxInfo }>(`/api/s/${encodeURIComponent(token)}`), getMe()]);
     useAccount.setState({ user, store: new SharedDocStore(token, parseDoc(r.doc), r.like, r.mailbox) });
   } catch (e) {
     useAccount.setState({ sharedError: e instanceof ApiError && e.status === 404 ? 'Link này không còn được chia sẻ' : 'Không tải được sách, thử lại sau nhé' });
@@ -85,12 +89,17 @@ export async function createBook(themeKey: string) {
   return (await api<{ id: string }>('/api/books', { method: 'POST', body: { doc: parseDoc(th.defaultDoc(th)) } })).id;
 }
 
-/** Guest book → account (POST /api/import); the local copy is cleared only once the server has it. */
+/** Guest book → account (POST /api/import); the local copy is cleared only once the server has it. The guest's songs
+ *  go up first if wanted ('local:' → 'audio:', rights unconfirmed); their blobs are removed only after the import. */
 export async function uploadGuest() {
-  const doc = await guestExport();
+  let doc = await guestExport();
   if (!doc) return;
+  const n = (await localAudio.list().catch(() => ({ count: 0 }))).count;
+  const moved = n && await ask(`Đưa cả ${n} bài nhạc lên tài khoản?`, 'Đưa lên') ? await moveLocalToCloud() : new Map<TrackRef, TrackRef>();
+  if (moved.size) doc = mapTracks(doc, r => moved.get(r) ?? r);
   const { id } = await api<{ id: string }>('/api/import', { method: 'POST', body: { doc } });
-  await clearGuest();
+  await clearGuest(); await forgetLocal([...moved.keys()]).catch(() => undefined);
+  if (moved.size) void cloudAudio.list().catch(() => undefined);
   useAccount.setState({ hasGuest: false });
   openBook(id);
 }

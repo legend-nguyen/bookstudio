@@ -1,11 +1,13 @@
 // Right panel of the Pages tab (legacy rElement / rPagePanel), same sections, labels and option lists.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { DAY_TOKEN, PX, PY, expandTokens, type Element, type Surface } from '@bs/shared';
+import { DAY_TOKEN, PX, PY, expandTokens, type Element, type Page, type PageMusic, type Surface } from '@bs/shared';
+import { allTracks } from '../../core/audio/tracks';
 import { ANIMS, FONT_OPTIONS } from '../../core/render';
 import { useDoc, useEngine } from '../engineContext';
 import { useUi } from '../store';
 import { surfH } from '../../core/editing/controller';
 import { bind, clickable, ColorField, CropField, NumberField, SelectField, TextField, ToggleField, useCtl, type Binding } from './fields';
+import { useUserTracks } from './SoundPanels';
 import { stickerThumb, thumb } from './Toolbox';
 
 const GEO = new Set(['x', 'y', 'w', 'h', 'rot']);
@@ -13,6 +15,7 @@ const TYPE_INFO: Record<Element['type'], [string, string]> = { text: ['Chữ', '
 const elName = (el: Element) => el.type === 'text' ? (el.text || '').split('\n')[0]!.slice(0, 26) || 'Chữ' : el.type === 'button' ? 'Nút: ' + el.label : el.type === 'bubble' ? '💬 ' + (el.text || '').slice(0, 22)
   : el.type === 'image' ? (el.src?.startsWith('art:') ? 'Tranh động · ' + el.src.slice(4) : el.src ? 'Ảnh' : 'Khung ảnh trống') : el.type === 'sticker' ? 'Hình dán · ' + el.shape : TYPE_INFO[el.type][0];
 const W = [[400, 'Thường'], [600, 'Vừa'], [800, 'Đậm']] as const;
+const pageMusic = (p: Page, done: () => void): Binding<PageMusic | ''> => ({ get: () => p.music ?? '', set: v => { if (v) p.music = v; else delete p.music; done(); } });
 
 export function Inspector() {
   useDoc(); useUi(s => s.selection);
@@ -137,6 +140,7 @@ function TokenText({ label, b, rows }: { label: React.ReactNode; b: Binding<stri
 
 function PagePanel() {
   const engine = useEngine(), ctl = useCtl(), th = engine.theme, d = engine.doc, id = ctl.sel.surf, data = ctl.data();
+  useUserTracks(); // the page-music list offers the user's own songs
   if (!data || !id) return <div className="empty"><span className="big">📖</span>Mở sách tới một trang để chỉnh sửa.<br />Dùng thanh ← → ở dưới.</div>;
   const isCover = id === 'cover', idx = engine.book.pageIndex(id), bg = data.bg;
   const onSet = (k: string, live: boolean) => { if (k === 'title' || k === 'inToc') engine.book.markAll(); else ctl.changed(); if (!live) engine.commit(); };
@@ -151,7 +155,8 @@ function PagePanel() {
   const p = d.pages[idx], els = [...data.elements].reverse();
   return <>
     <div className="sec"><h3>{isCover ? '📕 Bìa sách' : `📄 Trang ${idx + 1}`} <small>bấm vào thành phần để sửa</small></h3>
-      {p && <><TextField label="Tên trang" b={bind(p, 'title', onSet)} /><ToggleField label="Hiện trong mục lục" b={bind(p, 'inToc', onSet)} /><ToggleField label="Ẩn trang này khi chia sẻ" b={bind(p, 'shareHidden', onSet)} /></>}
+      {p && <><TextField label="Tên trang" b={bind(p, 'title', onSet)} /><ToggleField label="Hiện trong mục lục" b={bind(p, 'inToc', onSet)} /><ToggleField label="Ẩn trang này khi chia sẻ" b={bind(p, 'shareHidden', onSet)} />
+        <SelectField label="Nhạc của trang này" b={pageMusic(p, () => engine.commit())} opts={[['', 'Theo danh sách chung'], ['silence', 'Im lặng'], ...allTracks().map(t => [t.ref, t.title + (t.artist ? ' — ' + t.artist : '')] as const)]} /></>}
       <SelectField label="Nền trang" b={bgType} opts={[['preset', 'Mẫu'], ['color', 'Màu'], ['gradient', 'Chuyển'], ['image', 'Ảnh']]} seg />
       {bg.type === 'preset' && <div className="grid" style={{ marginTop: 8 }}>{Object.entries(th.backgrounds).filter(([k]) => k !== 'endpaper').map(([k, v]) =>
         <div key={k} className={'tile mini' + (k === bg.name ? ' sel' : '')} title={v.label} {...clickable(() => bind(bg, 'name', onSet).set(k, false))}>
@@ -179,7 +184,7 @@ function PagePanel() {
       <div className="btns" style={{ marginTop: 6 }}><button className="btn warn full" onClick={() => ctl.pageOp('del')}>🗑 Xoá trang này</button></div></div>}
     <div className="sec"><h3>Mục lục sách <small>{d.pages.length} trang</small></h3><div className="pagelist">
       <div className={'pg' + (isCover ? ' on' : '')} {...clickable(() => ctl.gotoPage(-1))}><b>bìa</b><span>Bìa sách</span></div>
-      {d.pages.map((pg, i) => <div key={pg.id} className={'pg' + (pg.id === id ? ' on' : '')} {...clickable(() => ctl.gotoPage(i))}><b>tr.{String(i + 1).padStart(2, '0')}</b><span>{pg.title}</span>{!pg.inToc && <small title="không hiện trong mục lục">◌</small>}{pg.shareHidden && <small title="ẩn khi chia sẻ">🔒</small>}</div>)}
+      {d.pages.map((pg, i) => <div key={pg.id} className={'pg' + (pg.id === id ? ' on' : '')} {...clickable(() => ctl.gotoPage(i))}><b>tr.{String(i + 1).padStart(2, '0')}</b><span>{pg.title}</span>{!pg.inToc && <small title="không hiện trong mục lục">◌</small>}{pg.shareHidden && <small title="ẩn khi chia sẻ">🔒</small>}{pg.music && <small title={pg.music === 'silence' ? 'trang im lặng' : 'có nhạc riêng'}>♪</small>}</div>)}
     </div></div>
   </>;
 }

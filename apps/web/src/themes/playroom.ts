@@ -7,6 +7,7 @@ import type { Doc, Toy, ToyProps } from '@bs/shared';
 import { mkCanvas, rrect, type Ctx2D } from '../core/canvas';
 import { disposeTree } from '../core/dispose';
 import { newPage, newElement, type ElementKind, type ElementOverrides } from '../core/templates';
+import { music } from './playroomMusic';
 import type { ArtDef, BackgroundDef, Environment, Palette, Spinner, StickerDef, Theme, ToyDef, ToyField } from './types';
 
 const P: Palette = {
@@ -470,6 +471,6 @@ const playroom: Theme = {
   ui: { accent: P.yellow, accentInk: P.ink, glass: 'rgba(255,245,224,.92)', ink: '#3a2210', bg: P.wood,
     mailbox: { paper: 'notebook', cardBg: ['#FFE98A', '#FFC9D9', '#BFE6F7', '#CDEFB8'], cardBorder: 'rgba(58,34,16,.08)', accent: P.red, nameFont: 'fun', bodyFont: 'hand', decoration: 'pin' } },
   camera: { overviewEl: 56, openEl: 70 },
-  buildEnvironment, toys, defaultToys, randomSpot, backgrounds, arts, stickers, defaultDoc,
+  music, buildEnvironment, toys, defaultToys, randomSpot, backgrounds, arts, stickers, defaultDoc,
 };
 export default playroom;

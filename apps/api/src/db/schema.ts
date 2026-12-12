@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
-  bigint, bigserial, boolean, char, check, customType, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uuid,
+  bigint, bigserial, boolean, char, check, customType, index, integer, jsonb, pgEnum, pgTable, primaryKey, real, text, timestamp, unique, uuid, varchar,
 } from 'drizzle-orm/pg-core';
 import type { Doc } from '@bs/shared';
 
@@ -127,5 +127,26 @@ export const userBlocks = pgTable('user_blocks', {
   createdAt: createdAt(),
 }, t => [primaryKey({ columns: [t.ownerId, t.blockedId] })]);
 
+/* Phase 14b uploaded music: metadata only — the bytes live in the S3 bucket under storage_key, never in Postgres. */
+export const audioTracks = pgTable('audio_tracks', {
+  id: pk(),
+  ownerId: uuid('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  storageKey: text('storage_key').notNull().unique(), // audio/<ownerId>/<sha256>.<ext>
+  sha256: char('sha256', { length: 64 }).notNull(),
+  mime: text('mime').notNull(),
+  bytes: integer('bytes').notNull(),
+  durationMs: integer('duration_ms').notNull(),
+  title: varchar('title', { length: 120 }).notNull(),
+  artist: varchar('artist', { length: 120 }),
+  gainDb: real('gain_db'),
+  status: text('status', { enum: ['pending', 'ready'] }).notNull().default('pending'),
+  rightsConfirmedAt: tstz('rights_confirmed_at'),
+  createdAt: createdAt(),
+}, t => [
+  check('audio_tracks_status_check', sql`${t.status} in ('pending', 'ready')`),
+  unique('audio_tracks_owner_sha256_uq').on(t.ownerId, t.sha256),
+  index('audio_tracks_owner_created_idx').on(t.ownerId, t.createdAt.desc()),
+]);
+
 /** Every table, children first — used by tests to TRUNCATE. */
-export const ALL_TABLES = ['book_messages', 'user_blocks', 'book_stats', 'user_like_sets', 'book_shares', 'asset_blobs', 'assets', 'book_revisions', 'books', 'sessions', 'users'] as const;
+export const ALL_TABLES = ['audio_tracks', 'book_messages', 'user_blocks', 'book_stats', 'user_like_sets', 'book_shares', 'asset_blobs', 'assets', 'book_revisions', 'books', 'sessions', 'users'] as const;

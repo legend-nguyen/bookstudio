@@ -1,7 +1,8 @@
 // zod mirror of types.ts. Defaults = the fallbacks legacy applies when reading (render.js `||`/`??`, main.js, book.js),
 // so older/hand-made docs parse to the same picture legacy would paint; complete docs round-trip unchanged.
 import { z } from 'zod';
-import type { Doc } from './types';
+import type { Doc, TrackRef } from './types';
+import { isTrackRef } from './music';
 
 const num = z.number(), str = z.string();
 const font = z.enum(['display', 'body', 'serif', 'mono', 'fun', 'script', 'hand']);
@@ -31,7 +32,14 @@ export const BackgroundSchema = z.discriminatedUnion('type', [
 ]);
 
 const surface = { id: str, title: str.default(''), bg: BackgroundSchema.default({ type: 'color', color: '#FFF5E0' }), elements: z.array(ElementSchema) };
-export const PageSchema = z.object({ ...surface, inToc: z.boolean().default(false), shareHidden: z.boolean().optional() });
+export const TrackRefSchema = z.custom<TrackRef>(isTrackRef, { message: 'Mã bài nhạc không hợp lệ' });
+export const PageSchema = z.object({ ...surface, inToc: z.boolean().default(false), shareHidden: z.boolean().optional(), music: z.union([TrackRefSchema, z.literal('silence')]).optional() });
+// volumes are clamped where they are used: an out-of-range number must not make a whole doc unreadable
+export const MusicSchema = z.object({
+  enabled: z.boolean().default(true), playlist: z.array(TrackRefSchema).default([]), mode: z.enum(['one', 'loop', 'shuffle']).default('loop'),
+  volume: num.default(.5), startOnOpen: z.boolean().default(true),
+  pageTurn: z.object({ enabled: z.boolean().default(true), style: z.enum(['thin', 'thick']).default('thin'), volume: num.default(.6) }).default({ enabled: true, style: 'thin', volume: .6 }),
+});
 export const CoverSchema = z.object(surface);
 
 export const ToySchema = z.object({
@@ -52,6 +60,7 @@ export const DocSchema = z.object({
   cover: CoverSchema,
   pages: z.array(PageSchema),
   toys: z.array(ToySchema).default([]),
+  music: MusicSchema.optional(),
   assets: z.record(str, str).default({}),
 });
 

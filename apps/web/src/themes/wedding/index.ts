@@ -7,6 +7,7 @@ import { buildEnvironment } from './environment';
 import { P, SWATCHES, W } from './palette';
 import stickers from './stickers';
 import templates from './templates';
+import { music } from './music';
 import toys, { defaultToys, randomSpot } from './toys';
 
 const wedding: Theme = {
@@ -16,7 +17,7 @@ const wedding: Theme = {
   ui: { accent: '#C9A45C', accentInk: '#3A2E33', glass: 'rgba(251,247,241,.92)', ink: '#3A2E33', bg: '#5B4650',
     mailbox: { paper: 'linen', cardBg: '#fffcf6', cardBorder: '#C9A45C', accent: W.gold, nameFont: 'script', bodyFont: 'serif', decoration: 'goldBorder' } },
   camera: { overviewEl: 52, openEl: 70 },
-  buildEnvironment, toys, defaultToys, randomSpot, backgrounds, arts, stickers, defaultDoc, templates,
+  music, buildEnvironment, toys, defaultToys, randomSpot, backgrounds, arts, stickers, defaultDoc, templates,
   // the shared page templates and element defaults name playroom assets
   alias: {
     bg: { notebook: 'linen', sky: 'blush', 'sunny-hills': 'marble', night: 'gardenNight', meadow: 'petals', confetti: 'petals' },

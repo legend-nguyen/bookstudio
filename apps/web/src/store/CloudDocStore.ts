@@ -1,8 +1,10 @@
 // Logged-in persistence: the server copy (PUT with If-Match) plus a per-user IndexedDB cache (`user:<id>:book:<id>`)
 // that holds unsent edits until the server has them. Images live on the server as `asset:<uuid>`.
-import { ASSET_REF, DATA_URL, deepClone, mapStrings, parseDoc, type Doc, type DocStore, type LikeState } from '@bs/shared';
+import { ASSET_REF, DATA_URL, deepClone, mapStrings, mapTracks, parseDoc, type Doc, type DocStore, type LikeState, type TrackRef } from '@bs/shared';
+import { userTracks } from '../core/audio/tracks';
 import type { Engine } from '../core/engine';
 import { ApiError, api } from './api';
+import { cloudAudio, localSource, saveCloudGain, saveLocalGain, signedSource } from './audioLibrary';
 import { fileToDataURL, IndexedDbDocStore, tx } from './IndexedDbDocStore';
 
 interface Cached { doc: Doc; base: number; dirty: boolean }
@@ -147,8 +149,15 @@ export class CloudDocStore implements DocStore {
     mapStrings({ ...src, assets: Object.values(src.assets) }, s => (DATA_URL.test(s) && urls.push(s), s));
     for (const u of urls) if (!ids.has(u)) ids.set(u, await this.putAsset(await fetchBlob(u)));
     const ref = (u: string | undefined) => (u && ids.get(u)) ?? '';
-    return parseDoc(mapStrings({ ...src, assets: {} }, s => ASSET_REF.test(s) ? ref(src.assets[s.slice(6)]) : DATA_URL.test(s) ? ref(s) : s));
+    const doc = parseDoc(mapStrings({ ...src, assets: {} }, s => ASSET_REF.test(s) ? ref(src.assets[s.slice(6)]) : DATA_URL.test(s) ? ref(s) : s));
+    // songs of another account would make every save fail (the server only takes the owner's tracks)
+    await cloudAudio.list().catch(() => undefined);
+    const mine = new Set(userTracks().map(t => t.ref));
+    return mapTracks(doc, r => (r.startsWith('audio:') && !mine.has(r) ? null : r));
   }
+  /** The account's songs by presigned URL; 'local:' ones still on this device (not moved to the account) play from IndexedDB. */
+  async trackSource(ref: TrackRef) { return ref.startsWith('audio:') ? signedSource(`/api/audio/${ref.slice(6)}/url`).catch(() => null) : localSource(ref); }
+  saveGain(ref: TrackRef, db: number) { if (ref.startsWith('audio:')) saveCloudGain(ref, db); else void saveLocalGain(ref, db).catch(() => undefined); }
 }
 
 /* ---------- account-level IndexedDB chores (this module owns the per-user keys) ---------- */

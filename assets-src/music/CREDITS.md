@@ -1,0 +1,15 @@
+# Nguồn nhạc
+
+`npm run music:build` chỉ dựng nhạc khi **mọi** file trong `assets-src/music/<chủ đề>/` có một dòng ở bảng dưới
+(cột `file` = `<chủ đề>/<tên file>`, chủ đề: playroom, sea, nature, wedding, love). Nguồn phải là link http(s).
+Chỉ dòng trong bảng được đọc; không dùng ký tự `|` trong ô.
+
+| file | title | artist | license | source |
+| --- | --- | --- | --- | --- |
+| wedding/wedding.mp3 | Wedding | AtlasAudio | Pixabay Content License | https://pixabay.com/vi/music/l%E1%BB%85-c%C6%B0%E1%BB%9Bi-wedding-645071/ |
+| playroom/playroom.mp3 | Whimsical Music| echoes_of_lumen | Pixabay Content License | https://pixabay.com/vi/music/giai-%C4%91i%E1%BB%87u-tr%E1%BA%BB-em-vui-v%E1%BA%BB-whimsical-music-595717/np |
+| sea/sea.mp3 | Do You Feel Me (Summer House) | CloudSystem | Pixabay Content License | https://pixabay.com/vi/music/c%C4%83n-nh%C3%A0-do-you-feel-me-summer-house-648845/ |
+| nature/natural.mp3 | Nature Cinematic | leberch | Pixabay Content License | https://pixabay.com/vi/music/c%E1%BB%95-%C4%91i%E1%BB%83n-hi%E1%BB%87n-%C4%91%E1%BA%A1i-nature-cinematic-512537/ |
+| love/love.mp3 | Rose | kawaiiwork | Pixabay Content License | https://pixabay.com/vi/music/nh%E1%BB%8Bp-%C4%91%E1%BA%ADp-rose-227246/ |
+
+| playroom/playroom2.mp3 | Happy Rock | Top-Flow | Pixabay Content License | https://pixabay.com/vi/music/t%C3%ADnh-t%C3%ACnh-happy-rock-165132/ |

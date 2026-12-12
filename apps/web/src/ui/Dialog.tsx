@@ -1,11 +1,18 @@
 // Site dialogs: the shared <Dialog> frame and <AskHost>, which shows ask()/askText() from ./ask.
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { onAsk, type Ask } from './ask';
+import { trapKeys } from './Letters';
 
 export function Dialog({ title, onClose, children }: { title: string; onClose?: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => { // focus moves into the dialog (unless an autoFocus field took it) and back to the opener on close
+    const prev = document.activeElement as HTMLElement | null;
+    if (!ref.current?.contains(document.activeElement)) ref.current?.focus();
+    return () => prev?.focus();
+  }, []);
   return (
     <div className="dlg-bg" onClick={e => { if (e.target === e.currentTarget) onClose?.(); }}>
-      <div className="dlg" role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={ref} className="dlg" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} onKeyDown={e => trapKeys(e, () => onClose?.())}>
         <h3>{title}{onClose && <button className="ib" aria-label="Đóng" onClick={onClose}>✕</button>}</h3>
         {children}
       </div>

@@ -10,6 +10,8 @@
     "db:migrate:test": "drizzle-kit migrate --config drizzle.test.config.ts",
     "db:check": "node scripts/db-check.mjs",
     "assets:gc": "tsx scripts/assets-gc.ts",
+    "audio:gc": "tsx scripts/audio-gc.ts",
+    "storage:cors": "tsx scripts/storage-cors.ts",
     "stats:maintain": "tsx scripts/stats-maintain.ts"
   },
   "devDependencies": {
@@ -18,6 +20,8 @@
     "tsx": "^4.23.15"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0",
     "@bs/shared": "*",
     "@fastify/cookie": "^11.1.5",
     "@fastify/multipart": "^10.1.9",

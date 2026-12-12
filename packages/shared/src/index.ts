@@ -6,3 +6,4 @@ export * from './history';
 export * from './geometry';
 export * from './share';
 export * from './tokens';
+export * from './music';

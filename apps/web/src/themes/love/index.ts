@@ -8,6 +8,7 @@ import { buildEnvironment } from './environment';
 import { L, P, SWATCHES } from './palette';
 import stickers from './stickers';
 import templates from './templates';
+import { music } from './music';
 import toys, { defaultToys, randomSpot } from './toys';
 
 const love: Theme = {
@@ -17,7 +18,7 @@ const love: Theme = {
   ui: { accent: L.terracotta, accentInk: L.ink, glass: 'rgba(247,243,236,.92)', ink: L.ink, bg: '#5E5650',
     mailbox: { paper: 'linen', cardBg: 'repeating-linear-gradient(#fffdf8 0 25px,#e7dccb 25px 26px)', cardBorder: '#e7dccb', accent: L.terracotta, nameFont: 'hand', bodyFont: 'hand', decoration: 'washi' } },
   camera: { overviewEl: 52, openEl: 70 },
-  buildEnvironment, toys, defaultToys, randomSpot, backgrounds, arts, stickers, defaultDoc, templates,
+  music, buildEnvironment, toys, defaultToys, randomSpot, backgrounds, arts, stickers, defaultDoc, templates,
   // the shared page templates and element defaults name playroom assets
   alias: {
     bg: { notebook: 'grid', sky: 'dusk', 'sunny-hills': 'linen', night: 'nightWindow', meadow: 'endpaper', confetti: 'paper' },

@@ -1,0 +1,154 @@
+// Phase 14b: the account's uploaded music. Metadata in audio_tracks (Postgres); the bytes in the bucket (storage.ts),
+// uploaded and fetched by the browser itself through presigned URLs.
+import { AUDIO_EXT, AUDIO_LIMITS, mapTracks, quotaError, sniffAudio, trackLimitError, trackRefs, trackUsage, type AudioMime, type Doc, type TrackRef } from '@bs/shared';
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, sql, type SQL } from 'drizzle-orm';
+import { z } from 'zod';
+import type { App } from './app';
+import { notFound, Params, UUID } from './books';
+import type { Db, Tx } from './db';
+import { audioTracks, books, bookShares, users } from './db/schema';
+import { httpError } from './errors';
+import { AUDIO_CACHE, type BucketStorage } from './storage';
+
+const SNIFF = 64 * 1024;
+const MIMES = Object.keys(AUDIO_EXT) as [AudioMime, ...AudioMime[]];
+const ref = (id: string): TrackRef => `audio:${id}`;
+type Row = typeof audioTracks.$inferSelect;
+const view = (a: Row) => ({ ref: ref(a.id), id: a.id, title: a.title, artist: a.artist, durationMs: a.durationMs, bytes: a.bytes, gainDb: a.gainDb, rightsConfirmed: !!a.rightsConfirmedAt, status: a.status });
+
+/** Ids of the doc's 'audio:' refs. */
+export const audioIds = (doc: Doc) => [...trackRefs(doc)].flatMap(r => (r.startsWith('audio:') ? [r.slice(6)] : []));
+/** Which of `ids` are ready tracks of `owner` (also rights-confirmed when `confirmed`). `owner` may be a subquery. */
+export async function readyTracks(db: Db | Tx, owner: string | SQL, ids: string[], confirmed = false) {
+  if (!ids.length) return new Set<string>();
+  const rows = await db.select({ id: audioTracks.id }).from(audioTracks).where(and(
+    eq(audioTracks.ownerId, owner), inArray(audioTracks.id, ids), eq(audioTracks.status, 'ready'), confirmed ? isNotNull(audioTracks.rightsConfirmedAt) : undefined));
+  return new Set(rows.map(r => r.id));
+}
+/** The doc without 'audio:' refs outside `keep` and, when `local`, without the guest's 'local:' refs. Same object when nothing goes. */
+export const keepTracks = (doc: Doc, keep: Set<string>, local = false) =>
+  mapTracks(doc, r => (r.startsWith('audio:') ? (keep.has(r.slice(6)) ? r : null) : local && r.startsWith('local:') ? null : r));
+
+const usage = (t: Db | Tx, where: SQL | undefined) => t.select({ count: sql<number>`count(*)`.mapWith(Number), bytes: sql<number>`coalesce(sum(${audioTracks.bytes}), 0)`.mapWith(Number) })
+  .from(audioTracks).where(where).then(r => r[0]!);
+
+/** Account deletion: the bucket objects first, the rows then go with the user (FK cascade). */
+export async function deleteOwnerAudio(storage: BucketStorage, ownerId: string) {
+  const keys: string[] = [];
+  for await (const k of storage.list(`audio/${ownerId}/`)) keys.push(k);
+  await storage.delete(keys);
+}
+
+/** npm run audio:gc — 'pending' rows older than 1 h (their presigned PUT expired long ago) and objects under audio/ that no row names. */
+export async function gcAudio(db: Db, storage: BucketStorage) {
+  const stale = await db.delete(audioTracks).where(and(eq(audioTracks.status, 'pending'), lt(audioTracks.createdAt, sql`now() - interval '1 hour'`)))
+    .returning({ key: audioTracks.storageKey });
+  await storage.delete(stale.map(r => r.key));
+  let orphans = 0; const batch: string[] = [];
+  const sweep = async () => {
+    const known = new Set((await db.select({ k: audioTracks.storageKey }).from(audioTracks).where(inArray(audioTracks.storageKey, batch))).map(r => r.k));
+    const gone = batch.filter(k => !known.has(k)); await storage.delete(gone); orphans += gone.length; batch.length = 0;
+  };
+  for await (const k of storage.list('audio/')) { batch.push(k); if (batch.length === 500) await sweep(); }
+  if (batch.length) await sweep();
+  return { pending: stale.length, orphans };
+}
+
+const title = z.string().trim().min(1).max(120), artist = z.string().trim().max(120).nullish().transform(s => s || null);
+const UploadBody = z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/), bytes: z.number().int().positive(), mime: z.enum(MIMES), durationMs: z.number().int().positive(), title, artist });
+const PatchBody = z.object({ title: title.optional(), artist: artist.optional(), gainDb: z.number().min(-24).max(24).nullable().optional(), rightsConfirmed: z.boolean().optional() });
+
+export function audioRoutes(app: App) {
+  const { db, tx, storage } = app;
+  const auth = { onRequest: app.requireUser };
+  const bucket = () => { if (!storage) throw httpError(503, 'storage_off', 'Máy chủ chưa được cấu hình kho lưu nhạc.'); return storage; };
+  const mine = (userId: string, id: string) => { if (!UUID.test(id)) throw notFound(); return and(eq(audioTracks.id, id), eq(audioTracks.ownerId, userId)); };
+  const one = async (userId: string, id: string) => { const [a] = await db.select().from(audioTracks).where(mine(userId, id)); if (!a) throw notFound(); return a; };
+
+  app.get('/api/audio', auth, async req => ({
+    tracks: (await db.select().from(audioTracks).where(and(eq(audioTracks.ownerId, req.user!.id), eq(audioTracks.status, 'ready'))).orderBy(desc(audioTracks.createdAt))).map(view),
+    used: await usage(db, eq(audioTracks.ownerId, req.user!.id)), // pending uploads count too
+    limits: AUDIO_LIMITS.account,
+  }));
+
+  app.post('/api/audio/uploads', { ...auth, config: { rateLimit: { max: 30, timeWindow: '1 minute' } }, schema: { body: UploadBody } }, async (req, reply) => {
+    const b = req.body, userId = req.user!.id, s = bucket();
+    const tooBig = trackLimitError(b.bytes, b.durationMs);
+    if (tooBig) throw httpError(413, 'track_too_large', tooBig);
+    const r = await tx(async t => {
+      await t.execute(sql`select 1 from ${users} where id = ${userId} for update`); // one upload per owner at a time: parallel ones see each other in the quota
+      const [dup] = await t.select().from(audioTracks).where(and(eq(audioTracks.ownerId, userId), eq(audioTracks.sha256, b.sha256)));
+      if (dup?.status === 'ready') return { id: dup.id, existing: true as const };
+      const quota = quotaError(await usage(t, and(eq(audioTracks.ownerId, userId), dup ? ne(audioTracks.id, dup.id) : undefined)), b.bytes, AUDIO_LIMITS.account);
+      if (quota) throw httpError(413, 'audio_quota', quota);
+      const row = { mime: b.mime, bytes: b.bytes, durationMs: b.durationMs, title: b.title, artist: b.artist, storageKey: `audio/${userId}/${b.sha256}.${AUDIO_EXT[b.mime]}` };
+      if (dup) { await t.update(audioTracks).set(row).where(eq(audioTracks.id, dup.id)); return { id: dup.id, key: row.storageKey }; } // an unfinished earlier try
+      const [a] = await t.insert(audioTracks).values({ ownerId: userId, sha256: b.sha256, ...row }).returning({ id: audioTracks.id });
+      return { id: a!.id, key: row.storageKey };
+    });
+    if ('existing' in r) return r;
+    // the browser must send exactly these headers (Content-Length is set from the file): they are in the signature
+    return reply.code(201).send({ id: r.id, uploadUrl: await s.presignPut(r.key, { type: b.mime, bytes: b.bytes }), headers: { 'Content-Type': b.mime, 'Cache-Control': AUDIO_CACHE } });
+  });
+
+  // the bucket is the only witness of what was uploaded: size and type from HEAD, container from the first 64 KB
+  app.post('/api/audio/:id/complete', { ...auth, schema: { params: Params } }, async req => {
+    const a = await one(req.user!.id, req.params.id), s = bucket();
+    if (a.status === 'ready') return view(a);
+    const h = await s.head(a.storageKey);
+    const ok = !!h && h.bytes === a.bytes && h.type === a.mime && sniffAudio(await s.read(a.storageKey, SNIFF)) === a.mime;
+    if (!ok) {
+      await db.delete(audioTracks).where(eq(audioTracks.id, a.id));
+      if (h) await s.delete([a.storageKey]);
+      throw httpError(422, 'bad_upload', h ? 'Tệp đã tải lên không khớp với bài nhạc (kích thước hoặc định dạng).' : 'Máy chủ chưa nhận được tệp nhạc, hãy thử lại.');
+    }
+    const [r] = await db.update(audioTracks).set({ status: 'ready' }).where(eq(audioTracks.id, a.id)).returning();
+    return view(r!);
+  });
+
+  app.get('/api/audio/:id/url', { ...auth, schema: { params: Params } }, async (req, reply) => {
+    const a = await one(req.user!.id, req.params.id), s = bucket();
+    if (a.status !== 'ready') throw notFound();
+    reply.header('Cache-Control', 'no-store');
+    return { ...(await s.presignGet(a.storageKey)), title: a.title, artist: a.artist, gainDb: a.gainDb };
+  });
+
+  app.patch('/api/audio/:id', { ...auth, schema: { params: Params, body: PatchBody } }, async req => {
+    const { rightsConfirmed, ...set } = req.body;
+    const [a] = await db.update(audioTracks).set({ ...set, ...(rightsConfirmed === undefined ? {} : { rightsConfirmedAt: rightsConfirmed ? sql`coalesce(${audioTracks.rightsConfirmedAt}, now())` : null }) })
+      .where(mine(req.user!.id, req.params.id)).returning();
+    if (!a) throw notFound();
+    return view(a);
+  });
+
+  /** Books (and pages) of the owner that play this track: the delete confirmation lists them. */
+  app.get('/api/audio/:id/usage', { ...auth, schema: { params: Params } }, async req => {
+    const a = await one(req.user!.id, req.params.id);
+    const rows = await db.select({ id: books.id, title: books.title, doc: books.doc }).from(books)
+      .where(and(eq(books.ownerId, a.ownerId), isNull(books.deletedAt), sql`strpos(${books.doc}::text, ${`"${ref(a.id)}"`}) > 0`));
+    return rows.map(b => ({ bookId: b.id, title: b.title ?? '', where: trackUsage(b.doc, ref(a.id)) })).filter(b => b.where.length);
+  });
+
+  // the ref leaves every book of the owner (draft and published copy) in the same transaction; the object goes after it
+  app.delete('/api/audio/:id', { ...auth, schema: { params: Params } }, async (req, reply) => {
+    const userId = req.user!.id;
+    const key = await tx(async t => {
+      const [a] = await t.select().from(audioTracks).where(mine(userId, req.params.id)).for('update');
+      if (!a) throw notFound();
+      const needle = `"${ref(a.id)}"`, drop = (d: Doc) => mapTracks(d, r => (r === ref(a.id) ? null : r));
+      const hit = await t.select({ id: books.id, doc: books.doc, version: books.version, pub: bookShares.publishedDoc }).from(books)
+        .leftJoin(bookShares, eq(bookShares.bookId, books.id))
+        .where(and(eq(books.ownerId, userId), sql`(strpos(${books.doc}::text, ${needle}) > 0 or strpos(coalesce(${bookShares.publishedDoc}::text, ''), ${needle}) > 0)`))
+        .for('update', { of: books });
+      for (const b of hit) {
+        const doc = drop(b.doc), pub = b.pub && drop(b.pub);
+        if (doc !== b.doc) await t.update(books).set({ doc, version: b.version + 1, updatedAt: sql`now()` }).where(eq(books.id, b.id));
+        if (pub !== b.pub) await t.update(bookShares).set({ publishedDoc: pub, updatedAt: sql`now()` }).where(eq(bookShares.bookId, b.id));
+      }
+      await t.delete(audioTracks).where(eq(audioTracks.id, a.id));
+      return a.storageKey;
+    });
+    await storage?.delete([key]).catch((e: unknown) => req.log.warn({ err: e }, 'audio object left for audio:gc'));
+    return reply.code(204).send();
+  });
+}

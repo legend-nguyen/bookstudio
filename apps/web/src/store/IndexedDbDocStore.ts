@@ -1,19 +1,22 @@
 // Persistence (IndexedDB — images can be several MB, too big for localStorage). Same DB/store/key as legacy
 // (legacy/src/core/store.js), so a doc saved by the legacy app opens here and vice versa.
 // The only module that touches IndexedDB or doc.assets.
-import { parseDoc, uid, type Doc, type DocStore } from '@bs/shared';
+import { parseDoc, uid, type Doc, type DocStore, type TrackRef } from '@bs/shared';
+import { localSource, saveLocalGain } from './audioLibrary';
 
+// v2 (phase 14b) adds the 'audio' store (guest songs, see audioLibrary); 'kv' and its 'doc' key are untouched
 const DB = 'pinwheel-book-editor', STORE = 'kv', KEY = 'doc';
 let dbp: Promise<IDBDatabase> | null = null;
 const open = () => dbp ??= new Promise<IDBDatabase>((res, rej) => {
-  const r = indexedDB.open(DB, 1);
-  r.onupgradeneeded = () => r.result.createObjectStore(STORE);
-  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error ?? new Error('IndexedDB'));
+  const r = indexedDB.open(DB, 2);
+  r.onupgradeneeded = () => { for (const s of [STORE, 'audio']) if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s); };
+  r.onsuccess = () => { const db = r.result; db.onversionchange = () => { db.close(); dbp = null; }; res(db); };
+  r.onerror = () => { dbp = null; rej(r.error ?? new Error('IndexedDB')); };
 });
-export async function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+export async function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>, store = STORE): Promise<T> {
   const db = await open();
   return new Promise((res, rej) => {
-    const t = db.transaction(STORE, mode), req = fn(t.objectStore(STORE));
+    const t = db.transaction(store, mode), req = fn(t.objectStore(store));
     t.oncomplete = () => res(req.result); t.onerror = () => rej(t.error ?? new Error('IndexedDB'));
   });
 }
@@ -41,6 +44,9 @@ export class IndexedDbDocStore implements DocStore {
   async exportDoc(doc: Doc): Promise<Doc> { return { ...doc, assets: { ...this.assets } }; }
   // legacy replaced the asset table on import; merging keeps images the current doc still points to
   async importDoc(json: unknown) { const doc = parseDoc(json); Object.assign(this.assets, doc.assets); return doc; }
+  // guest songs only: an account's 'audio:' refs need the account
+  async trackSource(ref: TrackRef) { return ref.startsWith('local:') ? localSource(ref) : null; }
+  saveGain(ref: TrackRef, db: number) { if (ref.startsWith('local:')) void saveLocalGain(ref, db).catch(() => undefined); }
 }
 
 export function downloadJSON(obj: unknown, name: string) {

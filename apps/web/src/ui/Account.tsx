@@ -1,8 +1,10 @@
 // Account chrome: sign-in button / avatar menu, "Sách của tôi" shelf, version history, share dialog, conflict and guest-upload dialogs.
-import type { Doc } from '@bs/shared';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { RIGHTS_LABEL, trackRefs, type Doc } from '@bs/shared';
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react';
+import { subscribeUserTracks, userTracks } from '../core/audio/tracks';
 import { THEMES } from '../themes';
 import { ApiError, api } from '../store/api';
+import { cloudAudio } from '../store/audioLibrary';
 import { CloudDocStore } from '../store/CloudDocStore';
 import { createBook, deleteAccount, dismissGuestOffer, logout, openBook, signIn, uploadGuest, useAccount, type BookMeta } from './auth';
 import { useEngine } from './engineContext';
@@ -142,6 +144,10 @@ function ShareDialog({ id }: { id: string }) {
   const [st, setSt] = useState<ShareState | null>(null), [busy, run] = useAction(), url = `/api/books/${id}/share`;
   const done = () => useAccount.setState({ sharing: null });
   useEffect(() => { if (user) run(() => api<ShareState>(url).then(setSt)); }, [url]); // eslint-disable-line react-hooks/exhaustive-deps
+  // uploaded songs of this book whose rights are not confirmed: publish leaves them out
+  const tracks = useSyncExternalStore(subscribeUserTracks, userTracks), [other, setOther] = useState<Set<string> | null>(null), refs = id === bookId ? trackRefs(engine.doc) : other;
+  useEffect(() => { if (user && id !== bookId) void api<{ doc: Doc }>(`/api/books/${id}`).then(r => setOther(trackRefs(r.doc)), () => undefined); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const unconfirmed = tracks.filter(t => t.ref.startsWith('audio:') && !t.rightsConfirmed && refs?.has(t.ref));
   if (!user) return (
     <Dialog title="Chia sẻ sách" onClose={done}>
       <p>Đăng nhập bằng Google để chia sẻ sách</p>
@@ -158,6 +164,11 @@ function ShareDialog({ id }: { id: string }) {
     <Dialog title="Chia sẻ sách" onClose={done}>
       {!st ? <p className="muted">Đang tải…</p> : <div className="share">
         <label><input type="checkbox" checked={st.enabled} disabled={busy} onChange={e => call('', { enabled: e.target.checked })} /> Bất kỳ ai có link đều xem được</label>
+        {unconfirmed.length > 0 && <div className="share-rights" role="note">
+          <b>{unconfirmed.length} bài chưa xác nhận quyền sẽ không phát trên link chia sẻ</b>
+          {unconfirmed.map(t => <label key={t.ref}><input type="checkbox" disabled={busy} onChange={() => run(async () => { await cloudAudio.patch(t.ref, { rightsConfirmed: true }); await cloudAudio.list(); })} /> “{t.title}”: {RIGHTS_LABEL}</label>)}
+          <p className="muted">Bạn chịu trách nhiệm về quyền sử dụng bài nhạc. Xác nhận xong, bấm “Cập nhật bản chia sẻ”.</p>
+        </div>}
         {st.enabled && st.url && <>
           <div className="share-link"><input readOnly value={st.url} aria-label="Link chia sẻ" onFocus={e => e.target.select()} /><button className="btn" onClick={copy}>Sao chép</button></div>
           <label><input type="checkbox" checked={st.autoUpdate} disabled={busy} onChange={e => call('', { autoUpdate: e.target.checked })} /> Tự động cập nhật khi tôi sửa</label>

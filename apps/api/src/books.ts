@@ -4,6 +4,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import type { App } from './app';
 import { MAX_IMAGE, pgAssetStorage, storeAsset } from './assets';
+import { audioIds, keepTracks, readyTracks } from './audio';
 import type { Db, Tx } from './db';
 import { assets, bookMessages, bookRevisions, books, bookShares, bookStats } from './db/schema';
 import { httpError } from './errors';
@@ -33,6 +34,8 @@ async function storableDoc(db: Db, ownerId: string, raw: unknown): Promise<Doc> 
   const known = ids.length && ids.every(i => UUID.test(i))
     ? await db.select({ id: assets.id }).from(assets).where(and(eq(assets.ownerId, ownerId), inArray(assets.id, ids))) : [];
   if (known.length !== ids.length) throw httpError(400, 'unknown_asset', 'Sách tham chiếu tới ảnh không tồn tại.');
+  const tracks = audioIds(doc); // 'local:' refs may stay: a guest book keeps them until its songs are moved to the account
+  if ((await readyTracks(db, ownerId, tracks)).size !== tracks.length) throw httpError(400, 'unknown_track', 'Sách tham chiếu tới bài nhạc không tồn tại.');
   return doc;
 }
 export const meta = (doc: Doc) => ({ title: doc.cover.title || doc.site.title, themeKey: doc.theme });
@@ -191,7 +194,8 @@ export function bookRoutes(app: App) {
     for (const url of inline) if (!ids.has(url)) ids.set(url, await storeAsset(tx, userId, decodeDataUrl(url)));
     const ref = (url: string | undefined) => (url && ids.has(url) ? 'asset:' + ids.get(url) : '');
     // 'asset:<key>' → the image stored for doc.assets[key] (dangling refs become an empty frame); inline data URLs too
-    const doc = mapStrings({ ...src, assets: {} }, s => ASSET_REF.test(s) ? ref(src.assets[s.slice(6)]) : DATA_URL.test(s) ? ref(s) : s);
+    const mapped = mapStrings({ ...src, assets: {} }, s => ASSET_REF.test(s) ? ref(src.assets[s.slice(6)]) : DATA_URL.test(s) ? ref(s) : s) as Doc;
+    const doc = keepTracks(mapped, await readyTracks(db, userId, audioIds(mapped))); // another account's songs are not exported: their refs go
     return reply.code(201).send(await create(userId, await storableDoc(db, userId, doc), 'import'));
   });
 }

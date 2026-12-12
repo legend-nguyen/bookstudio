@@ -9,7 +9,7 @@ import type { CloudDocStore } from '../store/CloudDocStore';
 import { SharedDocStore } from '../store/SharedDocStore';
 import type { MailboxStyle, Theme } from '../themes/types';
 import { ask } from './ask';
-import { useAccount } from './auth';
+import { signIn, useAccount } from './auth';
 import { useEngine, useSiteDoc } from './engineContext';
 
 export type Visibility = 'private' | 'pending' | 'public';
@@ -171,7 +171,9 @@ export function LetterPanel({ onClose }: { onClose: () => void }) {
       {tabs.length > 1 && <div className="mb-tabs" role="tablist" onKeyDown={onTabKey}>
         {tabs.map(([k, l]) => <button key={k} data-t={k} role="tab" aria-selected={tab === k} tabIndex={tab === k ? 0 : -1} onClick={() => setTab(k)}>{l}</button>)}
       </div>}
-      {!shared && <p className="mb-note">{store && 'bookId' in store ? 'Xem thử — khách thấy khung này khi mở link chia sẻ.' : 'Lời nhắn hoạt động khi sách được chia sẻ'}</p>}
+      {!shared && <div className="mb-note" role="note">{store && 'bookId' in store
+        ? <p><b>Bản xem thử</b> — khách thấy khung này khi mở link chia sẻ. Thư gửi ở đây không đi đâu cả; thư thật nằm trong Hộp thư.</p>
+        : <><p><b>Bản xem thử</b> — lời nhắn hoạt động khi sách được chia sẻ. Thư gửi ở đây không đi đâu cả.</p><button type="button" className="btn pri" onClick={signIn}>Đăng nhập để nhận lời nhắn</button></>}</div>}
       <div className="mb-scroll" role="tabpanel">
         {tab === 'write' ? <Write shared={shared} onSent={v => { if (v === 'public') setPubCount(n => n + 1); }} />
           : tab === 'book' ? <Guestbook shared={shared} look={look} />
@@ -209,7 +211,7 @@ function Write({ shared, onSent }: { shared: SharedDocStore | null; onSent: (v: 
   if (sent) return (
     <div className="mb-thanks" role="status">
       <div className="mb-card"><p className="mb-body">{cfg.autoReply}</p></div>
-      <p className="mb-status">✉ {STATUS[sent]}</p>
+      <p className="mb-status">✉ {shared ? STATUS[sent] : 'Bản xem thử — thư chưa được gửi đi'}</p>
       <button className="btn" onClick={() => setSent(null)}>Viết thư khác</button>
     </div>
   );
@@ -223,7 +225,7 @@ function Write({ shared, onSent }: { shared: SharedDocStore | null; onSent: (v: 
       </div>
       <label className="mb-pub"><input type="checkbox" checked={pub} onChange={e => setPub(e.target.checked)} /> Cho phép hiện công khai
         <small>Tên và ảnh đại diện của bạn sẽ hiện cùng lời nhắn</small></label>
-      <button className="btn pri mb-send" disabled={busy || !n || n > MAX_LETTER}>{busy ? 'Đang gửi…' : 'Gửi'}</button>
+      <button className="btn pri mb-send" disabled={busy || !n || n > MAX_LETTER}>{busy ? 'Đang gửi…' : shared ? 'Gửi' : 'Gửi thử'}</button>
     </form>
   );
 }
@@ -241,8 +243,8 @@ function Mine({ shared, look, onGone }: { shared: SharedDocStore | null; look: R
   const engine = useEngine(), user = useAccount(s => s.user);
   const p = usePaged<MyLetter>(shared && `/api/s/${encodeURIComponent(shared.token)}/messages/mine`), items = shared ? p.items : MINE_SAMPLE;
   const remove = async (l: MyLetter) => {
+    if (!shared) { engine.toast('Bản xem thử — không có gì bị xoá'); return; }
     if (!await ask('Xoá lời nhắn này? Chủ sách sẽ không đọc được nữa.', 'Xoá')) return;
-    if (!shared) return;
     try { await api(`/api/messages/${l.id}`, { method: 'DELETE' }); p.setItems(xs => xs.filter(x => x.id !== l.id)); onGone(l.visibility); engine.toast('Đã xoá lời nhắn'); }
     catch (e) { engine.toast(errText(e)); }
   };

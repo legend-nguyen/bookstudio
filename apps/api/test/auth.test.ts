@@ -31,10 +31,10 @@ describe('health', () => {
 });
 
 describe('sessions + /api/me', () => {
-  it('401 without cookie, or with an unknown token', async () => {
+  it('204 without cookie, or with an unknown token', async () => {
     for (const res of [await me(), await me('nope')]) {
-      expect(res.statusCode).toBe(401);
-      expect(res.json()).toEqual({ error: { code: 'unauthorized', message: expect.any(String) } });
+      expect(res.statusCode).toBe(204);
+      expect(res.body).toBe('');
     }
   });
 
@@ -52,7 +52,7 @@ describe('sessions + /api/me', () => {
   it('rejects and deletes an expired session', async () => {
     const u = await newUser();
     const { token } = await createSession(app.db, u.id, null, new Date(Date.now() - 1000));
-    expect((await me(token)).statusCode).toBe(401);
+    expect((await me(token)).statusCode).toBe(204);
     expect(await app.db.select().from(sessions)).toHaveLength(0);
   });
 
@@ -78,7 +78,7 @@ describe('logout + Origin guard', () => {
     expect(res.statusCode).toBe(204);
     expect(res.cookies.find(c => c.name === 'bs_session')?.value).toBe('');
     expect(await app.db.select().from(sessions)).toHaveLength(0);
-    expect((await me(token)).statusCode).toBe(401);
+    expect((await me(token)).statusCode).toBe(204);
   });
 
   it('rejects non-GET requests without our Origin', async () => {

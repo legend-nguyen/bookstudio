@@ -47,7 +47,24 @@ export type Background =
 /** Anything renderPage can paint: the cover or an inner page. */
 export interface Surface { id: string; title: string; bg: Background; elements: Element[] }
 export type Cover = Surface;
-export interface Page extends Surface { inToc: boolean; /** "Ẩn trang này khi chia sẻ": left out of the published copy. */ shareHidden?: boolean }
+export interface Page extends Surface {
+  inToc: boolean; /** "Ẩn trang này khi chia sẻ": left out of the published copy. */ shareHidden?: boolean;
+  /** Own music while this page is open; absent = follow the book playlist. */
+  music?: PageMusic;
+}
+
+/** 'gen:<name>' generated in code · 'theme:<themeKey>/<id>' CC0 file shipped with the app · 'audio:<uuid>' / 'local:<uuid>' uploads (phase 14b). */
+export type TrackRef = `gen:${string}` | `theme:${string}/${string}` | `audio:${string}` | `local:${string}`;
+export type PageMusic = TrackRef | 'silence';
+export type MusicMode = 'one' | 'loop' | 'shuffle';
+export interface PageTurnSettings { enabled: boolean; style: 'thin' | 'thick'; volume: number }
+/** Visitor mute / personal volume are per device (localStorage), never here. */
+export interface MusicSettings { enabled: boolean; playlist: TrackRef[]; mode: MusicMode; volume: number; startOnOpen: boolean; pageTurn: PageTurnSettings }
+
+/** An uploaded song (phase 14b): 'audio:<uuid>' in the account's bucket, 'local:<uuid>' in a guest's IndexedDB. */
+export interface UserTrack { ref: TrackRef; title: string; artist: string | null; durationMs: number; bytes: number; gainDb: number | null; rightsConfirmed: boolean }
+/** Something an <audio> element can play now; `release` frees it (object URLs). */
+export interface TrackSource { url: string; title: string; artist: string | null; gainDb: number | null; release?: () => void }
 
 export interface SiteInfo { brand: string; title: string; accent: string; sub: string; cta: string; ctaHref: string }
 export interface BookStyle { cloth: string; spine: string }
@@ -69,6 +86,8 @@ export interface Doc {
   theme: string;
   site: SiteInfo; book: BookStyle; scene: SceneSettings; chat: ChatConfig;
   cover: Cover; pages: Page[]; toys: Toy[];
+  /** Absent in older docs: the engine fills the theme's defaults (defaultMusic). */
+  music?: MusicSettings;
   /** Uploaded images as data URLs, keyed by asset id. Only the DocStore touches this. */
   assets: Record<string, string>;
 }
@@ -88,5 +107,8 @@ export interface DocStore {
   /** The doc as a self-contained JSON file (legacy format: every image inlined in `assets`). */
   exportDoc(doc: Doc): Promise<Doc>;
   /** Validates an imported file (throws on a bad one) and adds its images to the store. */
-  importDoc(json: unknown): Promise<Doc>;
+  importDoc(json: unknown): Promise<Doc>;  /** Playable source of an uploaded track ('audio:' / 'local:'); null when this store cannot play it. */
+  trackSource(ref: TrackRef): Promise<TrackSource | null>;
+  /** Loudness measured by the player for a track that has none stored; kept by the owner's stores, ignored elsewhere. */
+  saveGain(ref: TrackRef, db: number): void;
 }

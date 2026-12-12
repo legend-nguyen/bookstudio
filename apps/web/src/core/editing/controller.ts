@@ -4,7 +4,7 @@
 // written straight into the stage DOM registered by <Stage>; React catches up on pointerup with engine.commit().
 import * as THREE from 'three';
 import { z } from 'zod';
-import { COVER_H, PX, PY, SITE_BRAND, clamp, debounce, deepClone, hitTest, parseDoc, uid, type Element, type Surface, type Toy } from '@bs/shared';
+import { COVER_H, PX, PY, SITE_BRAND, clamp, debounce, deepClone, hitTest, isUpload, parseDoc, trackRefs, uid, type Element, type Surface, type Toy } from '@bs/shared';
 import type { Engine, Tab } from '../engine';
 import { ApiError } from '../../store/api';
 import { downloadJSON } from '../../store/IndexedDbDocStore';
@@ -68,11 +68,11 @@ export class EditorController {
       e.on('docVersion', () => this.refresh()),
     ];
     c.addEventListener('pointerdown', this.canvasDown); c.addEventListener('pointermove', this.canvasMove);
-    c.addEventListener('pointerup', this.canvasUp); c.addEventListener('wheel', this.canvasWheel, { passive: false });
+    c.addEventListener('pointerup', this.canvasUp); c.addEventListener('pointercancel', this.canvasUp); c.addEventListener('wheel', this.canvasWheel, { passive: false });
     return () => {
       offs.forEach(f => f()); this.drag = null; this.hover = null; this.tdrag = null;
       c.removeEventListener('pointerdown', this.canvasDown); c.removeEventListener('pointermove', this.canvasMove);
-      c.removeEventListener('pointerup', this.canvasUp); c.removeEventListener('wheel', this.canvasWheel);
+      c.removeEventListener('pointerup', this.canvasUp); c.removeEventListener('pointercancel', this.canvasUp); c.removeEventListener('wheel', this.canvasWheel);
     };
   }
   registerStage(id: string, refs: StageRefs) { this.stages.set(id, refs); return () => { if (this.stages.get(id) === refs) this.stages.delete(id); }; }
@@ -321,7 +321,7 @@ export class EditorController {
       if (k === 'Escape') { if (t) eng.selectToy(null); else this.exit(); }
       return;
     }
-    if (eng.tab === 'site') { if (k === 'Escape') this.exit(); return; }
+    if (eng.tab === 'site' || eng.tab === 'sound') { if (k === 'Escape') this.exit(); return; }
     const el = this.selEl();
     if (el && (k === 'Delete' || k === 'Backspace')) { e.preventDefault(); this.act('del'); return; }
     if (el && mod && k.toLowerCase() === 'd') { e.preventDefault(); this.act('dup'); return; }
@@ -411,6 +411,9 @@ export class EditorController {
 
 /** Downloads the open book as a self-contained JSON file (editor panel and account menu). */
 export async function exportJSON(a: Engine) {
-  try { const d = await a.store.exportDoc(a.doc); downloadJSON(d, `${SITE_BRAND}-book.json`); }
+  try {
+    const d = await a.store.exportDoc(a.doc); downloadJSON(d, `${SITE_BRAND}-book.json`);
+    if ([...trackRefs(a.doc)].some(isUpload)) a.toast('Đã xuất sách. Lưu ý: bài nhạc bạn tải lên không nằm trong tệp JSON.');
+  }
   catch { a.toast('Không xuất được sách (cần có mạng để tải ảnh)'); }
 }

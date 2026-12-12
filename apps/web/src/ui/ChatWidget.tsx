@@ -38,10 +38,10 @@ export function FloatingActions() {
   );
 }
 
-/** Launcher + letters panel. The owner's launcher is the mailbox (always shown); the panel then is the visitor preview (#chat links, "Mở thử"). */
+/** Launcher + letters panel. In view mode the owner's launcher is the mailbox (always shown); the panel then is the visitor preview (#chat links, "Mở thử"). */
 function ChatWidget() {
   const engine = useEngine(), cfg = useSiteDoc().chat, open = useUi(u => u.chatOpen), store = useAccount(s => s.store);
-  const owner = store instanceof CloudDocStore ? store : null;
+  const view = useUi(u => u.mode) === 'view', owner = view && store instanceof CloudDocStore ? store : null; // the editor shows the visitor launcher (preview)
   const toggle = (v = !open) => useUi.setState({ chatOpen: v });
   const img = cfg.icon === 'image' && engine.store.assetUrl(cfg.iconImage);
   const style = { display: cfg.enabled || owner ? undefined : 'none', '--chat-bg': cfg.color, '--chat-fg': ink(cfg.color) } as CSSProperties;

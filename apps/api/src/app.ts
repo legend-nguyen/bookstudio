@@ -5,6 +5,7 @@ import { Google } from 'arctic';
 import { sql } from 'drizzle-orm';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { hasZodFastifySchemaValidationErrors, serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { audioRoutes } from './audio';
 import { authRoutes, type GoogleClient } from './auth/routes';
 import { bookRoutes } from './books';
 import { shareRoutes } from './shares';
@@ -12,21 +13,24 @@ import { loadSessionUser, type SessionUser } from './auth/sessions';
 import type { Config } from './config';
 import { createDb, type Db, type RunTx } from './db';
 import { httpError } from './errors';
+import { s3Config, s3Storage, type BucketStorage } from './storage';
 
 declare module 'fastify' {
-  interface FastifyInstance { db: Db; tx: RunTx; config: Config; requireUser: (req: FastifyRequest, reply: FastifyReply) => Promise<void> }
+  interface FastifyInstance { db: Db; tx: RunTx; config: Config; storage: BucketStorage | null; requireUser: (req: FastifyRequest, reply: FastifyReply) => Promise<void> }
   interface FastifyRequest { user: SessionUser | null }
 }
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
-export async function buildApp(config: Config, opts: { google?: GoogleClient; logger?: boolean } = {}) {
+/** `storage`: tests pass an in-memory bucket; by default the S3 bucket from .env, or null (audio routes answer 503). */
+export async function buildApp(config: Config, opts: { google?: GoogleClient; logger?: boolean; storage?: BucketStorage | null } = {}) {
   const app = Fastify({ logger: opts.logger ?? false }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
   const { pool, db, tx } = createDb(config.DATABASE_URL);
-  app.decorate('db', db).decorate('tx', tx).decorate('config', config).decorateRequest('user', null);
+  const s3 = s3Config(config), storage = opts.storage !== undefined ? opts.storage : s3 && s3Storage(s3);
+  app.decorate('db', db).decorate('tx', tx).decorate('config', config).decorate('storage', storage).decorateRequest('user', null);
   app.addHook('onClose', () => pool.end());
 
   await app.register(cookie);
@@ -60,6 +64,7 @@ export async function buildApp(config: Config, opts: { google?: GoogleClient; lo
 
   authRoutes(app, opts.google ?? new Google(config.GOOGLE_CLIENT_ID, config.GOOGLE_CLIENT_SECRET, `${config.APP_ORIGIN}/api/auth/google/callback`));
   bookRoutes(app);
+  audioRoutes(app);
   shareRoutes(app);
   return app;
 }

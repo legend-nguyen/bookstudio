@@ -1,12 +1,13 @@
 # Book Studio (notes for AI coding agents)
-
+## Stack
 React 19 + Vite + TypeScript (strict) + three.js 0.170 (npm + @types/three) + Canvas 2D. It began as a port of an
 older vanilla app; that app has been removed and **new features are designed freely** — no need to match it.
 Comments that still say "legacy" are history only. All UI text is Vietnamese.
 
 Compatibility that still matters (users' data): PX 1024 × PY 640 are document coordinates (page textures are 1×, the
 open spread 2× — Book.setScale; 2× on every page lagged), the document JSON stays readable (old exports in fixtures/ must import), and the guest
-IndexedDB name/store/key (`pinwheel-book-editor`/`kv`/`doc`) must not change.
+IndexedDB name/store/key (`pinwheel-book-editor`/`kv`/`doc`) must not change (DB version 2 only added the `audio` store for guest songs).
+Uploaded songs: bytes only in the S3-compatible bucket (`S3_*` in .env, presigned URLs from the browser; never in Postgres or the doc JSON), metadata in `audio_tracks`.
 
 ## Repo (npm workspaces)
 ```
@@ -17,7 +18,7 @@ apps/api/          Fastify + Drizzle + pg on Neon (:3000; Vite proxies /api). bu
 scripts/           repo tooling (dev.mjs; vercel-output.mjs = Vercel deploy: dist/ + the API bundled as one function at /api)
 tests/             vitest (node; canvas via tests/stubCtx.ts)
 ```
-Commands: `npm run dev` (web + api), `npm run db:migrate|db:migrate:test|db:check|db:generate|assets:gc|stats:maintain`, `npm run build`, `npm run typecheck` (tsc -b over all projects),
+Commands: `npm run dev` (web + api), `npm run db:migrate|db:migrate:test|db:check|db:generate|assets:gc|audio:gc|storage:cors|stats:maintain`, `npm run build`, `npm run typecheck` (tsc -b over all projects),
 `npm test`, `npm run lint`. Dev-only `/#debug-pages` paints every page of the default doc on 2D canvases. `@bs/shared` is consumed as TS source (no build step).
 
 ## Architecture rules
@@ -87,3 +88,13 @@ Take the first option that fully works:
 Never cut: validation at trust boundaries, error handling that prevents data loss, security, accessibility, the calibration real hardware needs, anything the user asked for.
 
 (Yes, this file also applies to agents working on the ponytail repo itself. Especially to them.)
+
+## Three.js trong React
+- renderer/scene/camera giữ trong useRef; cleanup đầy đủ khi unmount (tương thích StrictMode).
+- Resize bằng ResizeObserver; pixel ratio tối đa 1.5–2.
+- Model: GLB nén (Draco/Meshopt, KTX2), lazy load, có ảnh poster.
+- Cảnh tĩnh: render theo yêu cầu, dừng khi viewer ngoài màn hình.
+- Canvas dùng touch-action: pan-y để không chặn cuộn trang; xử lý webglcontextlost.
+
+## Kiểm thử
+Kiểm tra viewport mobile (375px) và đo FPS trên máy thật trước khi báo xong.

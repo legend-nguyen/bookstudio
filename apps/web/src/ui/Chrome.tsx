@@ -5,6 +5,7 @@ import { SharedDocStore } from '../store/SharedDocStore';
 import { AccountMenu, ShareButton } from './Account';
 import { useAccount } from './auth';
 import { LogoMark } from './LogoMark';
+import { MusicButton } from './MusicPlayer';
 import { useDoc, useEngine, useSiteDoc } from './engineContext';
 import { useUi } from './store';
 
@@ -19,6 +20,7 @@ export function SiteNav() {
         <span id="brand">{ll && <LogoMark tight />}{ll ? brand.slice(2) : brand}</span>
       </a>
       <div className="nav-r">
+      <MusicButton />
       {!useShared() && <><ShareButton /><AccountMenu /></>}
       </div>
     </header>
@@ -44,14 +46,14 @@ export function Hud() {
   const lbl = s === 0 ? 'bìa' : s === book.MAXS && vis.length < 2 ? 'hết' : vis.map(v => 'tr.' + String(book.pageIndex(v.id) + 1).padStart(2, '0')).join(' – ');
   return (
     <>
-      <div className={'hud' + (s > 0 ? ' show' : '')} id="hud">
+      <div className={'hud' + (s > 0 ? ' show' : '')} id="hud" inert={s === 0}>
         <button id="tocBtn" onClick={() => engine.goTo(engine.spreadOfToc())}>Mục lục</button>
         <button id="prevBtn" aria-label="Trang trước" onClick={() => engine.goTo(book.spread - 1)}>←</button>
         <span className="lbl" id="pageLbl">{lbl}</span>
         <button id="nextBtn" aria-label="Trang sau" onClick={() => engine.goTo(book.spread + 1)}>→</button>
         <button id="closeBtn" onClick={() => engine.goTo(0)}>Gấp sách</button>
       </div>
-      <div className="hint" id="hint">nhấn · kéo mép trang · phím ← →</div>
+      <div className="hint" id="hint">nhấn · kéo mép trang<span className="kb"> · phím ← →</span></div>
     </>
   );
 }

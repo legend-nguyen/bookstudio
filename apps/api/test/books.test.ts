@@ -241,7 +241,7 @@ describe('account deletion', () => {
     expect(res.cookies.find(c => c.name === 'bs_session')?.value).toBe('');
     const after = await counts();
     for (const t of ALL_TABLES) expect(after[t], t).toBe(before[t] / 2); // only B's half is left
-    expect((await a.call({ url: '/api/me' })).statusCode).toBe(401);
+    expect((await a.call({ url: '/api/me' })).statusCode).toBe(204);
     expect((await b.call({ url: '/api/books' })).json()).toHaveLength(1);
   });
 });

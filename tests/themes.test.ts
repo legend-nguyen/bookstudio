@@ -21,7 +21,7 @@ describe.each(themes.map(t => [t.key, t] as const))('theme %s', (key, th) => {
     }
   };
   it('has every required part', () => {
-    for (const k of ['name', 'tagline', 'preview', 'palette', 'swatches', 'ui', 'camera', 'buildEnvironment', 'toys', 'defaultToys', 'randomSpot', 'backgrounds', 'arts', 'stickers', 'defaultDoc'] as const) expect(th[k], k).toBeTruthy();
+    for (const k of ['name', 'tagline', 'preview', 'palette', 'swatches', 'ui', 'camera', 'buildEnvironment', 'toys', 'defaultToys', 'randomSpot', 'backgrounds', 'arts', 'stickers', 'defaultDoc', 'music'] as const) expect(th[k], k).toBeTruthy();
     expect(th.backgrounds.paper).toBeTruthy(); expect(th.backgrounds.endpaper).toBeTruthy();
   });
 

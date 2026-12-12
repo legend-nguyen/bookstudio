@@ -6,6 +6,7 @@ import { defaultDoc } from './defaultDoc';
 import { buildEnvironment } from './environment';
 import { P, SWATCHES } from './palette';
 import stickers from './stickers';
+import { music } from './music';
 import toys, { defaultToys, randomSpot } from './toys';
 
 const nature: Theme = {
@@ -16,7 +17,7 @@ const nature: Theme = {
     mailbox: { paper: 'paper', cardBg: 'linear-gradient(160deg,#dcc296,#c9a874)', cardBorder: '#a98a58', accent: '#3f6b3a', nameFont: 'serif', bodyFont: 'body', decoration: 'leaf' } },
   // a little lower than playroom so the river and the far bank show at the top of the overview
   camera: { overviewEl: 52, openEl: 70 },
-  buildEnvironment, toys, defaultToys, randomSpot, backgrounds, arts, stickers, defaultDoc,
+  music, buildEnvironment, toys, defaultToys, randomSpot, backgrounds, arts, stickers, defaultDoc,
   // the shared page templates and element defaults name playroom assets
   alias: {
     bg: { notebook: 'topo', sky: 'river', 'sunny-hills': 'ridge', night: 'night', meadow: 'forest', confetti: 'endpaper' },
