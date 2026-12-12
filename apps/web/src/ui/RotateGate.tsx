@@ -1,4 +1,6 @@
 // Phones in portrait: a full-screen "turn your phone" gate (shown by CSS media query only). Tap = fullscreen + landscape lock where the browser allows it.
+import { useState } from 'react';
+
 const rotate = async () => {
   try {
     await document.documentElement.requestFullscreen();
@@ -7,14 +9,20 @@ const rotate = async () => {
   } catch { /* iOS Safari: no fullscreen / lock API — the gate stays until the user turns the phone */ }
 };
 
+// Messenger/Facebook/Instagram/Zalo/Line webviews are portrait-locked on iPhone and lack fullscreen/lock, so turning the phone does nothing there
+const inApp = /FBAN|FBAV|FB_IAB|Messenger|Instagram|Zalo|Line\//i.test(navigator.userAgent);
+
 export function RotateGate() {
+  const [skip, setSkip] = useState(false);
+  if (skip) return null;
   return (
-    <button className="rotate-gate" onClick={() => void rotate()}>
-      <span className="rg-card">
+    <div className="rotate-gate">
+      <button className="rg-card" onClick={() => void rotate()}>
         <span className="rg-stage" aria-hidden="true"><span className="rg-phone" /></span>
         Xoay ngang điện thoại để xem
-        <small>Chạm vào đây để chuyển sang màn hình ngang</small>
-      </span>
-    </button>
+        <small>{inApp ? 'Trình duyệt trong ứng dụng này không xoay ngang được — bấm ⋯ rồi chọn “Mở bằng trình duyệt”' : 'Chạm vào đây để chuyển sang màn hình ngang'}</small>
+      </button>
+      <button className="rg-skip" onClick={() => setSkip(true)}>Vẫn xem màn hình dọc</button>
+    </div>
   );
 }
