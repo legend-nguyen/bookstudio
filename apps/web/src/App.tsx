@@ -13,6 +13,14 @@ import { SharedDocStore } from './store/SharedDocStore';
 
 const EditorShell = lazy(() => import('./ui/editor/EditorShell'));
 
+const isLocalHost =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1' ||
+    window.location.hostname === '[::1]' ||
+    window.location.hostname.endsWith('.local'));
+const enableAnalytics = import.meta.env.PROD && !isLocalHost;
+
 export function App() {
   const mode = useUi(s => s.mode), tab = useUi(s => s.tab), store = useAccount(s => s.store), sharedError = useAccount(s => s.sharedError);
   const shared = store instanceof SharedDocStore;
@@ -33,7 +41,7 @@ export function App() {
       <AskHost />
       <RotateGate />
       {sharedError ? <div className="shared-gone"><p>{sharedError}</p><a className="btn pri" href="/">Về Xưởng sách</a></div> : <Loader />}
-      <Analytics />
+      {enableAnalytics && <Analytics />}
     </>
   );
 }
