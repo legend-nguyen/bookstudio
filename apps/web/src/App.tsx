@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect } from 'react';
+import { Analytics } from '@vercel/analytics/react';
 import { SceneCanvas } from './ui/SceneCanvas';
 import { FloatingActions } from './ui/ChatWidget';
 import { Hero, Hud, Loader, EditPill, SiteNav } from './ui/Chrome';
@@ -32,6 +33,7 @@ export function App() {
       <AskHost />
       <RotateGate />
       {sharedError ? <div className="shared-gone"><p>{sharedError}</p><a className="btn pri" href="/">Về Xưởng sách</a></div> : <Loader />}
+      <Analytics />
     </>
   );
 }
