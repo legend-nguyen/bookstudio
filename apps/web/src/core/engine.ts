@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
-  CAMERA_FAR, CAMERA_FOV, CAMERA_NEAR, CAMERA_UP, CH, COVER_H, CW, MAX_PIXEL_RATIO, PH, nextPixelRatioCap, PW, PX, PY, TONE_MAPPING_EXPOSURE,
+  CAMERA_FAR, CAMERA_FOV, CAMERA_NEAR, CAMERA_UP, CH, COVER_H, CW, PH, PW, QUALITY_LEVELS, PX, parseQuality, type Quality, PY, TONE_MAPPING_EXPOSURE,
   History, clamp, defaultMusic, hasTokens, hitTest, parseDoc, swapThemeMusic, type Doc, type DocSnapshot, type DocStore, type MusicSettings, type Page, type Surface,
 } from '@bs/shared';
 import { Book, type PickResult, type Turn } from './book';
@@ -24,7 +24,10 @@ export interface EngineEvents {
   chat: boolean;
   /** Id of the selected element being edited in place (textarea over the page), or null. */
   inline: string | null;
-  toast: string;
+  /** `action: 'quality'` = clicking it opens the quality picker. */
+  toast: { text: string; action?: 'quality' };
+  /** Render quality: the QUALITY_LEVELS index in use and whether the loop picks it. */
+  quality: { level: number; auto: boolean };
   /** Selected toy in the scene tab (ring on the floor), or null. */
   toy: string | null;
   /** Live edit of site / chat fields (no commit yet): the hero, nav and chat re-read the doc. */
@@ -39,6 +42,7 @@ type Listener = (v: never) => void;
 
 declare global { interface Window { __app?: Engine } }
 
+const QUALITY_KEY = 'bs:quality';
 const cssVar = (n: string) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(n)) || 0;
 /** Editor panel sizes (only media queries change them): read on resize / entering edit, not per frame — getComputedStyle after placeStages' writes forces a style recalc. */
 const panelVars = () => ({ L: cssVar('--L'), R: cssVar('--R'), T: cssVar('--T') });
@@ -63,24 +67,35 @@ export class Engine {
   private down: [number, number] | null = null; private hoverToy: string | null = null;
   private zoom = 1; private pts = new Map<number, [number, number]>(); private pinch = 0; // overview zoom: wheel / pinch / + − 0 in view mode
   private siteBack = 0; private siteRev = 0;
-  private dprCap = MAX_PIXEL_RATIO; // lowered by the loop on slow GPUs (phones, integrated graphics)
+  private q = 0; // QUALITY_LEVELS index, raised by the loop on slow GPUs (phones, integrated graphics) unless the visitor picked one
+  private autoQ = true;
+  private split = false; // the GPU can render to a half-float target (needed by the low-res scenery pass)
+  // split mode (q > 0): scenery/theme/toys go to a low-res target, the book is drawn on top at full res
+  private lowRT = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }); // HDR: three tone-maps only on the screen pass
+  private blit = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: this.lowRT.texture, depthTest: false, depthWrite: false }));
+  private blitCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
+  private bufSize = new THREE.Vector2();
   private stages = new Map<string, { el: HTMLElement; surf: HTMLElement }>();
 
   constructor(readonly canvas: HTMLCanvasElement, readonly store: DocStore) {
     const renderer = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-    renderer.setPixelRatio(Math.min(devicePixelRatio, this.dprCap));
     renderer.setSize(innerWidth, innerHeight);
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false; // once per frame, not once per pass
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = TONE_MAPPING_EXPOSURE;
 
+    const x = renderer.extensions; this.split = x.has('EXT_color_buffer_float') || x.has('EXT_color_buffer_half_float');
+    let saved: string | null = null; try { saved = localStorage.getItem(QUALITY_KEY); } catch { /* storage off: auto */ }
+    this.setQuality(parseQuality(saved));
     this.pmrem = new THREE.PMREMGenerator(renderer);
     this.envRT = this.bakeEnv();
     this.scene.environmentIntensity = 0.35;
 
     this.camera = new THREE.PerspectiveCamera(CAMERA_FOV, innerWidth / innerHeight, CAMERA_NEAR, CAMERA_FAR);
     this.camera.up.set(...CAMERA_UP); // keeps "screen up" = −z in every view, incl. straight top-down
+    this.camera.layers.enableAll(); this.ray.layers.enableAll(); // book = layer 1, toys = 2, lights also 3 (see render)
 
     this.book = new Book(this.scene, renderer, (r, s) => store.assetUrl(r, s));
     this.toys = new ToyManager(this.scene);
@@ -123,6 +138,7 @@ export class Engine {
 
     this.cameraTarget(); this.camPos.copy(this.tPos).add(new THREE.Vector3(0, 1.2, 1)); this.camLook.copy(this.tLook);
     this.emit('docVersion', this.doc.version); this.emit('spread', this.book.spread);
+    this.emit('quality', { level: this.q, auto: this.autoQ });
     if (this.readOnly) this.emit('saveStatus', 'error');
     this.armMidnight();
     return new Promise(res => this.startLoop(res));
@@ -144,7 +160,7 @@ export class Engine {
     this.audio.dispose(); this.book.dispose(); this.toys.dispose(); this.env?.dispose(); this.env = null;
     // StrictMode/HMR reuse this canvas's GL context: leftover UNPACK_FLIP_Y makes the next renderer's empty 3D textures fail (texImage3D INVALID_OPERATION)
     const gl = this.renderer.getContext(); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    this.envRT.dispose(); this.pmrem.dispose(); this.renderer.dispose();
+    this.envRT.dispose(); this.pmrem.dispose(); this.lowRT.dispose(); this.blit.geometry.dispose(); this.blit.material.dispose(); this.depthOnly.dispose(); this.renderer.dispose();
     this.listeners.clear();
     if (window.__app === this) delete window.__app;
   }
@@ -266,7 +282,17 @@ export class Engine {
     if (id !== this.toySel) { this.toySel = id; this.emit('toy', id); }
   }
   setInline(id: string | null) { this.inline = id; this.emit('inline', id); }
-  toast(msg: string) { this.emit('toast', msg); }
+  toast(text: string, action?: 'quality') { this.emit('toast', { text, action }); }
+  /** The visitor's pick ('auto' = the loop lowers it on slow devices); kept per device. */
+  setQuality(v: Quality) {
+    this.applyQuality(v === 'auto' ? 0 : v, v === 'auto');
+    try { localStorage.setItem(QUALITY_KEY, String(v)); } catch { /* storage off: this session only */ }
+  }
+  private applyQuality(level: number, auto: boolean) {
+    this.autoQ = auto; this.q = level;
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY_LEVELS[this.q]!.book));
+    this.emit('quality', { level: this.q, auto: this.autoQ });
+  }
   setUploads(jobs: UploadJob[]) { this.emit('uploads', jobs); }
 
   /* ---------- editor stages: one overlay div per visible surface, glued to the 3D page every frame ---------- */
@@ -438,9 +464,30 @@ export class Engine {
   private onResize = () => {
     this.panels = panelVars();
     this.camera.aspect = innerWidth / innerHeight; this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, this.dprCap)); // browser zoom / another monitor changes DPR and fires resize
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY_LEVELS[this.q]!.book)); // browser zoom / another monitor changes DPR and fires resize
     this.renderer.setSize(innerWidth, innerHeight);
   };
+
+  /* ---------- render ---------- */
+  private render() {
+    const { renderer: r, scene, camera } = this, env = this.split ? QUALITY_LEVELS[this.q]!.env : 1;
+    r.shadowMap.needsUpdate = true;
+    if (env === 1) { r.render(scene, camera); return; }
+    this.book.group.traverse(o => o.layers.set(1));
+    this.toys.root.traverse(o => o.layers.set(2));
+    scene.traverse(o => { if ((o as THREE.Light).isLight) o.layers.enable(3); }); // the book pass needs the lights
+    r.getDrawingBufferSize(this.bufSize);
+    const w = Math.max(1, Math.round(this.bufSize.x * env)), h = Math.max(1, Math.round(this.bufSize.y * env));
+    if (this.lowRT.width !== w || this.lowRT.height !== h) this.lowRT.setSize(w, h);
+    // 1) everything (book too, so it casts its shadow) at low res; 2) upscale to the screen, tone-mapped
+    r.setRenderTarget(this.lowRT); r.render(scene, camera); r.setRenderTarget(null);
+    r.render(this.blit, this.blitCam);
+    // 3) toys depth-only at full res so they still hide the book; 4) the book, sharp, over the upscaled image
+    const bg = scene.background; scene.background = null; r.autoClear = false;
+    camera.layers.set(2); scene.overrideMaterial = this.depthOnly; r.render(scene, camera); scene.overrideMaterial = null;
+    camera.layers.set(1); camera.layers.enable(3); r.render(scene, camera);
+    camera.layers.enableAll(); r.autoClear = true; scene.background = bg;
+  }
 
   /* ---------- loop ---------- */
   private startLoop(onFirstFrame: () => void) {
@@ -450,8 +497,12 @@ export class Engine {
       // skip the first 3 s (shader compile / texture uploads) and tab-switch gaps; judge every 120 frames
       if (raw < .25 && performance.now() - t0 > 3000) { acc += raw; n++; }
       if (n === 120) {
-        const cap = nextPixelRatioCap(this.dprCap, devicePixelRatio, acc / n); acc = n = 0;
-        if (cap !== this.dprCap) { this.dprCap = cap; this.renderer.setPixelRatio(Math.min(devicePixelRatio, cap)); }
+        // shortcut: only steps down (a 30 fps-capped device, e.g. iOS Low Power, also ends at the last level); add a step-up probe if that matters
+        if (this.autoQ && acc / n > 1 / 45 && this.q < QUALITY_LEVELS.length - 1) {
+          if (this.q === 0) this.toast('Máy hơi yếu nên cảnh nền đã được giảm độ nét để mượt hơn — bấm để chọn chất lượng ⚙', this.mode === 'view' ? 'quality' : undefined);
+          this.applyQuality(this.q + 1, true);
+        }
+        acc = n = 0;
       }
       if (!this.paused) elapsed += dt;
       book.update(dt, this.mode === 'edit' && this.tab === 'page');
@@ -463,7 +514,7 @@ export class Engine {
       book.tick(dt, this.paused);
       this.toys.update(dt, this.paused, this.audio.isPlaying);
       this.env?.update(dt, elapsed, this.paused, this.doc.scene.motes !== false);
-      this.renderer.render(this.scene, camera);
+      this.render();
       if (first) { first = false; onFirstFrame(); }
     });
   }

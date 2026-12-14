@@ -5,7 +5,7 @@ import { SharedDocStore } from '../store/SharedDocStore';
 import { AccountMenu, ShareButton } from './Account';
 import { useAccount } from './auth';
 import { LogoMark } from './LogoMark';
-import { MusicButton } from './MusicPlayer';
+import { MusicButton, QualityButton } from './MusicPlayer';
 import { useDoc, useEngine, useSiteDoc } from './engineContext';
 import { useUi } from './store';
 
@@ -21,6 +21,7 @@ export function SiteNav() {
       </a>
       <div className="nav-r">
       <MusicButton />
+      <QualityButton />
       {!useShared() && <><ShareButton /><AccountMenu /></>}
       </div>
     </header>
