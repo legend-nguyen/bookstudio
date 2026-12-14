@@ -93,12 +93,17 @@ export async function createBook(themeKey: string) {
 /** Guest book → account (POST /api/import); the local copy is cleared only once the server has it. The guest's songs
  *  go up first if wanted ('local:' → 'audio:', rights unconfirmed); their blobs are removed only after the import. */
 export async function uploadGuest() {
-  let doc = await guestForImport();
+  // the quota can stop it at an image upload or at the import itself; either way the book stays on this device
+  const full = (e: unknown): never => {
+    throw e instanceof ApiError && e.code === 'image_quota'
+      ? new ApiError(e.status, e.code, `Tài khoản của bạn đã hết dung lượng để đưa sách lên. ${e.message} Sách vẫn được giữ trên máy này.`) : e;
+  };
+  let doc = await guestForImport().catch(full);
   if (!doc) return;
   const n = (await localAudio.list().catch(() => ({ count: 0 }))).count;
   const moved = n && await ask(`Đưa cả ${n} bài nhạc lên tài khoản?`, 'Đưa lên') ? await moveLocalToCloud() : new Map<TrackRef, TrackRef>();
   if (moved.size) doc = mapTracks(doc, r => moved.get(r) ?? r);
-  const { id } = await api<{ id: string }>('/api/import', { method: 'POST', body: { doc } });
+  const { id } = await api<{ id: string }>('/api/import', { method: 'POST', body: { doc } }).catch(full);
   await clearGuest(); await forgetLocal([...moved.keys()]).catch(() => undefined);
   if (moved.size) void cloudAudio.list().catch(() => undefined);
   useAccount.setState({ hasGuest: false });

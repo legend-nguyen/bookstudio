@@ -1,14 +1,14 @@
 // Phase 15a: images live in the bucket (images/<ownerId>/<assetId>/full.webp + thumb.webp), normalized to WebP by the
 // browser and PUT straight to presigned URLs; Postgres keeps metadata only (15b moved the old asset_blobs bytes there too).
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { ASSET_REF, mapStrings, type Doc } from '@bs/shared';
 import { and, eq, inArray, isNotNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 import { imageSize } from 'image-size';
 import { z } from 'zod';
 import type { App } from './app';
 import { notFound, Params, UUID } from './books';
-import type { Db, RunTx, Tx } from './db';
-import { assets, users } from './db/schema';
+import type { Db, Tx } from './db';
+import { assets, books, users } from './db/schema';
 import { httpError } from './errors';
 import { AUDIO_CACHE as IMMUTABLE, type BucketStorage } from './storage';
 
@@ -27,19 +27,13 @@ export function sniffImage(bytes: Uint8Array) {
 }
 const webpSize = (b: Uint8Array) => { try { const m = sniffImage(b); return m.mime === WEBP ? m : null; } catch { return null; } };
 
-/** Legacy path (/api/import of data URLs): stores the bytes as they are, deduped by sha256 per user; returns the asset id.
- *  The browser normalizes everything else to WebP before it gets here. */
-export async function storeAsset(tx: RunTx, storage: BucketStorage | null, ownerId: string, bytes: Buffer): Promise<string> {
-  if (bytes.length > MAX_IMAGE) throw httpError(413, 'image_too_large', 'Ảnh lớn hơn 15 MB.');
-  const meta = sniffImage(bytes), sha256 = createHash('sha256').update(bytes).digest('hex'), id = randomUUID(), format = meta.mime.slice(6);
-  if (!storage) throw httpError(503, 'storage_off', 'Máy chủ chưa được cấu hình kho lưu ảnh.');
-  const storageKey = imageKey(ownerId, id, 'full', format);
-  return tx(async t => {
-    const [row] = await t.insert(assets).values({ id, ownerId, sha256, bytes: bytes.length, ...meta, storageKey, format }).onConflictDoNothing().returning({ id: assets.id });
-    if (!row) return (await t.select({ id: assets.id }).from(assets).where(and(eq(assets.ownerId, ownerId), eq(assets.sha256, sha256))))[0]!.id;
-    await storage.put(storageKey, bytes, meta.mime); // a failed PUT rolls the row back
-    return id;
-  });
+/** Parallel uploads of one owner see each other in the quota (row lock on the user, held until the tx ends). */
+const lockOwner = (t: Tx, ownerId: string) => t.execute(sql`select 1 from ${users} where id = ${ownerId} for update`);
+/** 413 when `extra` more bytes would pass the owner's quota (full + thumb, pending included; `except` = a row being replaced). */
+async function assertQuota(t: Tx, ownerId: string, quotaMb: number, extra: number, except?: string) {
+  const [r] = await t.select({ n: sql<number>`coalesce(sum(${assets.bytes} + coalesce(${assets.thumbBytes}, 0)), 0)`.mapWith(Number) })
+    .from(assets).where(and(eq(assets.ownerId, ownerId), except ? ne(assets.id, except) : undefined));
+  if (r!.n + extra > quotaMb * 1024 * 1024) throw httpError(413, 'image_quota', `Đã dùng hết ${quotaMb} MB dành cho ảnh. Hãy xoá bớt ảnh không dùng.`);
 }
 
 /** Ids of the doc's 'asset:<uuid>' refs. */
@@ -84,12 +78,16 @@ const ref = (col: string) => sql.raw(`strpos(${col}::text, 'asset:' || a.id::tex
 /** Deletes the ready images matching `where` (alias `a`) that no live book, revision or published share of their owner
  *  references, then their bucket objects (a failed bucket delete leaves orphans for the daily gc sweep). */
 async function deleteUnused(db: Db, storage: BucketStorage | null, where: SQL) {
-  const live = sql.raw('b.owner_id = a.owner_id and b.deleted_at is null');
+  // each candidate owner's docs are cast to text once (not once per asset); compared as text so a malformed match can't fail a ::uuid cast
   const r = await db.execute<{ k: string | null; t: string | null }>(sql`
+    with owners as (select distinct a.owner_id from assets a where a.status = 'ready' and ${where}),
+    live as (select b.id, b.owner_id, b.doc from books b where b.deleted_at is null and b.owner_id in (select owner_id from owners)),
+    docs as (select owner_id o, doc::text d from live
+      union all select l.owner_id, r.doc::text from book_revisions r join live l on l.id = r.book_id
+      union all select l.owner_id, s.published_doc::text from book_shares s join live l on l.id = s.book_id),
+    used as materialized (select distinct o, m.x[1] id from docs cross join lateral regexp_matches(d, 'asset:([0-9a-f-]{36})', 'g') as m(x))
     delete from assets a where a.status = 'ready' and ${where}
-      and not exists (select 1 from books b where ${live} and ${ref('b.doc')})
-      and not exists (select 1 from book_revisions r join books b on b.id = r.book_id where ${live} and ${ref('r.doc')})
-      and not exists (select 1 from book_shares s join books b on b.id = s.book_id where ${live} and ${ref('s.published_doc')})
+      and not exists (select 1 from used u where u.o = a.owner_id and u.id = a.id::text)
     returning a.storage_key as k, a.thumb_key as t`);
   if (storage) await storage.delete(keysOf(r.rows));
   return r.rowCount ?? 0;
@@ -105,6 +103,9 @@ export const deleteBookImages = (db: Db, storage: BucketStorage | null, ownerId:
  *  revision or published share of their owner references; objects under images/ that no row names. */
 export async function gcAssets(db: Db, storage: BucketStorage | null) {
   const cols = { k: assets.storageKey, t: assets.thumbKey };
+  // books deleted in 'Sách của tôi' go for good (revisions, shares, stats, letters by FK cascade); their images were already
+  // dropped by DELETE /api/books/:id, or are swept as unused right below
+  await db.delete(books).where(isNotNull(books.deletedAt));
   const pending = await db.delete(assets).where(and(eq(assets.status, 'pending'), lt(assets.createdAt, sql`now() - interval '1 hour'`))).returning(cols);
   const unused = await deleteUnused(db, storage, sql`a.created_at < now() - interval '1 day'`);
   let orphans = 0;
@@ -116,7 +117,8 @@ export async function gcAssets(db: Db, storage: BucketStorage | null) {
       const known = new Set(keysOf(rows)), gone = batch.filter(k => !known.has(k));
       await storage.delete(gone); orphans += gone.length; batch.length = 0;
     };
-    for await (const k of storage.list('images/')) { batch.push(k); if (batch.length === 500) await sweep(); }
+    // objects under 1 h old are skipped: storeAsset and assets:migrate-to-bucket PUT before their row commits
+    for await (const k of storage.list('images/', Date.now() - 3_600_000)) { batch.push(k); if (batch.length === 500) await sweep(); }
     if (batch.length) await sweep();
   }
   return { pending: pending.length, unused, orphans };
@@ -134,19 +136,15 @@ export function imageRoutes(app: App) {
   const mine = (userId: string, id: string) => { if (!UUID.test(id)) throw notFound(); return and(eq(assets.id, id), eq(assets.ownerId, userId)); };
   const one = async (userId: string, id: string) => { const [a] = await db.select().from(assets).where(mine(userId, id)); if (!a) throw notFound(); return a; };
   const urlsOf = async (userId: string, id: string) => (await assetUrls(db, storage, userId, [id]))[id];
-  const used = (t: Tx, where: SQL | undefined) => t.select({ n: sql<number>`coalesce(sum(${assets.bytes} + coalesce(${assets.thumbBytes}, 0)), 0)`.mapWith(Number) })
-    .from(assets).where(where).then(r => r[0]!.n);
 
   app.post('/api/assets/uploads', { ...auth, config: { rateLimit: { max: 120, timeWindow: '1 minute' } }, schema: { body: UploadBody } }, async (req, reply) => {
     const b = req.body, userId = req.user!.id, s = bucket();
     const r = await tx(async t => {
-      await t.execute(sql`select 1 from ${users} where id = ${userId} for update`); // parallel uploads of one owner see each other in the quota
+      await lockOwner(t, userId);
       const dups = await t.select().from(assets).where(and(eq(assets.ownerId, userId), or(eq(assets.sourceSha256, b.sourceSha256), eq(assets.sha256, b.sha256))));
       const ready = dups.find(d => d.status === 'ready'), dup = dups[0];
       if (ready) return { id: ready.id, existing: true as const };
-      const quotaBytes = config.IMAGE_QUOTA_MB * 1024 * 1024;
-      if (await used(t, and(eq(assets.ownerId, userId), dup ? ne(assets.id, dup.id) : undefined)) + b.bytes + b.thumbBytes > quotaBytes)
-        throw httpError(413, 'image_quota', `Đã dùng hết ${config.IMAGE_QUOTA_MB} MB dành cho ảnh. Hãy xoá bớt ảnh không dùng.`);
+      await assertQuota(t, userId, config.IMAGE_QUOTA_MB, b.bytes + b.thumbBytes, dup?.id);
       const id = dup?.id ?? randomUUID();
       const row = { sha256: b.sha256, sourceSha256: b.sourceSha256, mime: WEBP, format: 'webp', bytes: b.bytes, thumbBytes: b.thumbBytes, width: b.width, height: b.height,
         storageKey: imageKey(userId, id, 'full'), thumbKey: imageKey(userId, id, 'thumb'), status: 'pending' as const };

@@ -20,7 +20,8 @@ export interface BucketStorage {
   /** The first `n` bytes (a Range request). */
   read(key: string, n: number): Promise<Uint8Array>;
   delete(keys: string[]): Promise<void>;
-  list(prefix: string): AsyncIterable<string>;
+  /** Keys under `prefix`; with `before` (epoch ms) only objects last modified before it. */
+  list(prefix: string, before?: number): AsyncIterable<string>;
 }
 
 export type S3Config = Required<Pick<Config, 'S3_PROVIDER' | 'S3_ENDPOINT' | 'S3_REGION' | 'S3_BUCKET' | 'S3_ACCESS_KEY_ID' | 'S3_SECRET_ACCESS_KEY'>>;
@@ -53,12 +54,14 @@ export function s3Storage(c: S3Config): BucketStorage {
       return r.Body ? r.Body.transformToByteArray() : new Uint8Array();
     },
     // one DeleteObject per key: DeleteObjects needs Content-MD5, which the SDK no longer sends and B2/R2 may require
-    async delete(keys) { for (const Key of keys) await client.send(new DeleteObjectCommand({ Bucket, Key })); },
-    async *list(Prefix) {
+    async delete(keys) { // 20 at a time: one by one, deleting an account's ~2000 objects outlasts the function timeout
+      for (let i = 0; i < keys.length; i += 20) await Promise.all(keys.slice(i, i + 20).map(Key => client.send(new DeleteObjectCommand({ Bucket, Key }))));
+    },
+    async *list(Prefix, before = Infinity) {
       let ContinuationToken: string | undefined;
       do {
         const r = await client.send(new ListObjectsV2Command({ Bucket, Prefix, ContinuationToken }));
-        for (const o of r.Contents ?? []) if (o.Key) yield o.Key;
+        for (const o of r.Contents ?? []) if (o.Key && +(o.LastModified ?? 0) < before) yield o.Key;
         ContinuationToken = r.NextContinuationToken;
       } while (ContinuationToken);
     },

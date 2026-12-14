@@ -194,6 +194,14 @@ describe('likes: rate limits (memory only)', () => {
     expect([res.statusCode, res.json().error.code]).toEqual([429, 'too_many']);
   });
 
+  it('behind a proxy (Vercel) the client is x-forwarded-for, not the shared socket address', async () => {
+    const { token } = await sharedBook(), proxy = '10.9.9.2';
+    const like = (client: string) => browser(undefined, proxy).req({ method: 'PUT', url: `/api/s/${token}/like`, payload: { liked: true }, headers: { 'x-forwarded-for': client } });
+    for (let i = 0; i < 20; i++) expect((await like('203.0.113.1')).statusCode).toBe(200);
+    expect((await like('203.0.113.1')).statusCode).toBe(429);
+    expect((await like('203.0.113.2')).statusCode).toBe(200);
+  });
+
   it('5 like→unlike flips per IP per book per hour, replayed cookies included', async () => {
     const { id, token } = await sharedBook(), b = browser();
     let liked = '';

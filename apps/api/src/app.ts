@@ -25,7 +25,8 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /** `storage`: tests pass an in-memory bucket; by default the S3 bucket from .env, or null (audio routes answer 503). */
 export async function buildApp(config: Config, opts: { google?: GoogleClient; logger?: boolean; storage?: BucketStorage | null } = {}) {
-  const app = Fastify({ logger: opts.logger ?? false }).withTypeProvider<ZodTypeProvider>();
+  // Vercel sits in front and overwrites x-forwarded-for; without this req.ip (rate limits, likes) is the proxy, shared by everyone
+  const app = Fastify({ logger: opts.logger ?? false, trustProxy: true }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 

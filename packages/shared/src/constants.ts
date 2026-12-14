@@ -10,6 +10,9 @@ export const CAMERA_FOV = 35, CAMERA_NEAR = 0.05, CAMERA_FAR = 60;
 export const CAMERA_UP = [0, 0, -1] as const;
 /** Renderer (legacy main.js): max pixel ratio, ACES filmic exposure; PCF soft shadows on. */
 export const MAX_PIXEL_RATIO = 2, TONE_MAPPING_EXPOSURE = 1.05;
+/** Adaptive quality: the pixel-ratio cap after a window whose mean frame time was `frameSec` (2 → 1.5 → 1 below ~45 fps; never under 1×, never back up).
+ *  shortcut: a device capped at 30 fps (iOS Low Power) also ends at 1×; add a step-up probe if that matters. */
+export const nextPixelRatioCap = (cap: number, dpr: number, frameSec: number) => frameSec > 1 / 45 && Math.min(dpr, cap) > 1 ? Math.max(1, Math.min(dpr, cap) - .5) : cap;
 /** The website's own brand (nav logo, tab title). Fixed in code: doc.site.brand is ignored so no edit, import,
  *  template or theme switch can change it. */
 export const SITE_BRAND = 'LLStudio';

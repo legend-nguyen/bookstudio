@@ -60,7 +60,7 @@ describe('theme switch', () => {
 describe('themes', () => {
   for (const t of Object.values(THEMES)) if (!t.comingSoon) it(`${t.key}: default playlist resolves to a generated track`, () => {
     expect(t.music.defaultPlaylist.length).toBeGreaterThan(0);
-    for (const r of t.music.defaultPlaylist) expect(trackInfo(r)?.theme.key, r).toBe(t.key);
+    for (const r of t.music.defaultPlaylist) expect(trackInfo(r)?.theme?.key, r).toBe(t.key);
     expect(t.music.defaultPlaylist.some(r => trackInfo(r)?.kind === 'gen')).toBe(true);
   });
 });

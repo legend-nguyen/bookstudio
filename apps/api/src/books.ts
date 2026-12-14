@@ -3,7 +3,7 @@ import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import type { App } from './app';
-import { assetIds, assetUrls, deleteBookImages, storeAsset } from './assets';
+import { assetIds, assetUrls, deleteBookImages } from './assets';
 import { audioIds, keepTracks, readyTracks } from './audio';
 import type { Db, Tx } from './db';
 import { assets, bookMessages, bookRevisions, books, bookShares, bookStats } from './db/schema';
@@ -22,18 +22,19 @@ const parse = (raw: unknown): Doc => {
   return r.data;
 };
 
-/** A doc as it may be stored: valid, ≤ 2 MB, no data: URLs, and every asset ref is one of the owner's assets. */
+/** A doc as it may be stored: valid, ≤ 2 MB, no data: URLs, and every asset ref is one of the owner's assets (others become an empty frame). */
 async function storableDoc(db: Db, ownerId: string, raw: unknown): Promise<Doc> {
-  const doc = parse(raw);
+  let doc = parse(raw);
   if (Object.keys(doc.assets).length) throw httpError(400, 'bad_doc', 'doc.assets phải rỗng: ảnh được lưu riêng.');
   if (Buffer.byteLength(JSON.stringify(doc)) > MAX_DOC) throw httpError(413, 'doc_too_large', 'Sách lớn hơn 2 MB.');
   const refs = new Set<string>(); let inline = false;
   mapStrings(doc, s => { if (DATA_URL.test(s)) inline = true; else if (ASSET_REF.test(s)) refs.add(s.slice(6)); return s; });
   if (inline) throw httpError(400, 'data_url', 'Ảnh nhúng (data: URL) không được lưu trong sách.');
   const ids = [...refs];
-  const known = ids.length && ids.every(i => UUID.test(i))
-    ? await db.select({ id: assets.id }).from(assets).where(and(eq(assets.ownerId, ownerId), inArray(assets.id, ids))) : [];
-  if (known.length !== ids.length) throw httpError(400, 'unknown_asset', 'Sách tham chiếu tới ảnh không tồn tại.');
+  const valid = ids.filter(i => UUID.test(i));
+  const known = new Set(valid.length ? (await db.select({ id: assets.id }).from(assets).where(and(eq(assets.ownerId, ownerId), inArray(assets.id, valid)))).map(r => r.id) : []);
+  // an image gc'd from "Ảnh của bạn" (or another account's) must not make every later save of this book fail: its bytes are gone anyway
+  if (known.size !== ids.length) doc = mapStrings(doc, s => (ASSET_REF.test(s) && !known.has(s.slice(6)) ? '' : s)) as Doc;
   const tracks = audioIds(doc); // 'local:' refs may stay: a guest book keeps them until its songs are moved to the account
   if ((await readyTracks(db, ownerId, tracks)).size !== tracks.length) throw httpError(400, 'unknown_track', 'Sách tham chiếu tới bài nhạc không tồn tại.');
   return doc;
@@ -65,12 +66,6 @@ async function badLetterRefs(t: Tx, bookId: string, doc: Doc) {
     .where(and(eq(bookMessages.bookId, bookId), eq(bookMessages.allowPublic, true), inArray(bookMessages.id, ids))) : [];
   for (const { id } of ok) refs.delete(String(id));
   return refs;
-}
-
-function decodeDataUrl(s: string): Buffer {
-  const m = /^data:[^,]*?(;base64)?,(.*)$/s.exec(s);
-  if (!m) throw httpError(400, 'bad_doc', 'data: URL không hợp lệ.');
-  return m[1] ? Buffer.from(m[2]!, 'base64') : Buffer.from(decodeURIComponent(m[2]!));
 }
 
 /** Owned, live book; any other id (foreign, deleted, malformed) is a 404. */
@@ -167,21 +162,10 @@ export function bookRoutes(app: App) {
     });
   });
 
-  /* ---------- import of a guest/legacy export (images inlined as data URLs) ---------- */
-  app.post('/api/import', {
-    ...auth, bodyLimit: 64 * 1024 * 1024, config: { rateLimit: { max: 10, timeWindow: '1 minute' } }, schema: { body: DocBody },
-  }, async (req, reply) => {
-    const userId = req.user!.id, src = parse(req.body.doc), ids = new Map<string, string>(); // data URL → asset id
-    const inline: string[] = [];
-    mapStrings({ ...src, assets: Object.values(src.assets) }, s => { if (DATA_URL.test(s)) inline.push(s); return s; });
-    for (const url of inline) if (!ids.has(url)) ids.set(url, await storeAsset(tx, storage, userId, decodeDataUrl(url)));
-    const ref = (url: string | undefined) => (url && ids.has(url) ? 'asset:' + ids.get(url) : '');
-    // refs the browser already uploaded through /api/assets/uploads stay when they are this account's
-    const own = assetIds({ ...src, assets: {} }).filter(i => !(i in src.assets));
-    const mine = new Set(own.length ? (await db.select({ id: assets.id }).from(assets).where(and(eq(assets.ownerId, userId), inArray(assets.id, own)))).map(r => r.id) : []);
-    // 'asset:<key>' → the image stored for doc.assets[key] (dangling refs become an empty frame); inline data URLs too
-    const mapped = mapStrings({ ...src, assets: {} }, s => ASSET_REF.test(s) ? (s.slice(6) in src.assets ? ref(src.assets[s.slice(6)]) : mine.has(s.slice(6)) ? s : '') : DATA_URL.test(s) ? ref(s) : s) as Doc;
-    const doc = keepTracks(mapped, await readyTracks(db, userId, audioIds(mapped))); // another account's songs are not exported: their refs go
+  /* ---------- import of a guest/legacy export: the browser has already uploaded its images and sends refs only ---------- */
+  app.post('/api/import', { ...docLimit, config: { rateLimit: { max: 10, timeWindow: '1 minute' } }, schema: { body: DocBody } }, async (req, reply) => {
+    const userId = req.user!.id, src = parse(req.body.doc);
+    const doc = keepTracks(src, await readyTracks(db, userId, audioIds(src))); // another account's songs are not exported: their refs go
     return reply.code(201).send(await create(userId, await storableDoc(db, userId, doc), 'import'));
   });
 }

@@ -3,13 +3,13 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
-  CAMERA_FAR, CAMERA_FOV, CAMERA_NEAR, CAMERA_UP, CH, COVER_H, CW, MAX_PIXEL_RATIO, PH, PW, PX, PY, TONE_MAPPING_EXPOSURE,
-  History, clamp, defaultMusic, hasTokens, hitTest, parseDoc, swapThemeMusic, type Doc, type DocSnapshot, type DocStore, type MusicSettings, type Page,
+  CAMERA_FAR, CAMERA_FOV, CAMERA_NEAR, CAMERA_UP, CH, COVER_H, CW, MAX_PIXEL_RATIO, PH, nextPixelRatioCap, PW, PX, PY, TONE_MAPPING_EXPOSURE,
+  History, clamp, defaultMusic, hasTokens, hitTest, parseDoc, swapThemeMusic, type Doc, type DocSnapshot, type DocStore, type MusicSettings, type Page, type Surface,
 } from '@bs/shared';
 import { Book, type PickResult, type Turn } from './book';
 import { ToyManager } from './toys';
 import { AudioManager, type AudioState } from './audio/AudioManager';
-import { fontsReady, onImageLoaded, tocLayout } from './render';
+import { clearImages, fontsReady, onImageLoaded, tocLayout } from './render';
 import { getTheme } from '../themes';
 import type { Environment, Theme } from '../themes/types';
 
@@ -40,6 +40,8 @@ type Listener = (v: never) => void;
 declare global { interface Window { __app?: Engine } }
 
 const cssVar = (n: string) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(n)) || 0;
+/** Editor panel sizes (only media queries change them): read on resize / entering edit, not per frame — getComputedStyle after placeStages' writes forces a style recalc. */
+const panelVars = () => ({ L: cssVar('--L'), R: cssVar('--R'), T: cssVar('--T') });
 
 export class Engine {
   readonly renderer: THREE.WebGLRenderer; readonly scene = new THREE.Scene(); readonly camera: THREE.PerspectiveCamera;
@@ -61,11 +63,12 @@ export class Engine {
   private down: [number, number] | null = null; private hoverToy: string | null = null;
   private zoom = 1; private pts = new Map<number, [number, number]>(); private pinch = 0; // overview zoom: wheel / pinch / + − 0 in view mode
   private siteBack = 0; private siteRev = 0;
+  private dprCap = MAX_PIXEL_RATIO; // lowered by the loop on slow GPUs (phones, integrated graphics)
   private stages = new Map<string, { el: HTMLElement; surf: HTMLElement }>();
 
   constructor(readonly canvas: HTMLCanvasElement, readonly store: DocStore) {
     const renderer = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-    renderer.setPixelRatio(Math.min(devicePixelRatio, MAX_PIXEL_RATIO));
+    renderer.setPixelRatio(Math.min(devicePixelRatio, this.dprCap));
     renderer.setSize(innerWidth, innerHeight);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -108,7 +111,7 @@ export class Engine {
     this.history.reset(this.doc);
     this.on('spread', () => this.audio.sync()); this.on('docVersion', () => this.audio.sync());
 
-    onImageLoaded(this.repaintAll);
+    onImageLoaded(this.repaintImage);
     document.fonts.addEventListener('loadingdone', this.repaintAll);
     const c = this.canvas;
     c.addEventListener('pointerdown', this.onDown); c.addEventListener('pointermove', this.onMove);
@@ -137,7 +140,7 @@ export class Engine {
     removeEventListener('keydown', this.onKey); removeEventListener('resize', this.onResize);
     removeEventListener('dragover', this.onWinDragOver); removeEventListener('drop', this.onWinDrop);
     document.fonts.removeEventListener('loadingdone', this.repaintAll);
-    onImageLoaded(() => {});
+    onImageLoaded(() => {}); clearImages(); // decoded images of this book would otherwise outlive it (next book, next store)
     this.audio.dispose(); this.book.dispose(); this.toys.dispose(); this.env?.dispose(); this.env = null;
     // StrictMode/HMR reuse this canvas's GL context: leftover UNPACK_FLIP_Y makes the next renderer's empty 3D textures fail (texImage3D INVALID_OPERATION)
     const gl = this.renderer.getContext(); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -177,7 +180,14 @@ export class Engine {
   saveNow() { if (this.saveTimer !== undefined) { clearTimeout(this.saveTimer); this.save(); } return this.lastSave; }
   // repaint page(s) after data change; per-frame safe (no React update)
   markDirty(id?: string | null) { if (id) this.book.markDirty(id); else this.book.markAll(); }
+  private panels = panelVars();
   private repaintAll = () => { this.book.markAll(); };
+  /** Only the surfaces showing this image: a 40-image book would otherwise repaint + re-upload every page 40 times while loading. */
+  private repaintImage = (src: string) => {
+    const uses = (s: Surface) => (s.bg.type === 'image' && s.bg.src === src) || s.elements.some(e => e.type === 'image' && e.src === src);
+    if (uses(this.doc.cover)) this.book.markDirty('cover');
+    for (const p of this.doc.pages) if (uses(p)) this.book.markDirty(p.id);
+  };
   /** Day-counter tokens ({ngày:…}) change at local midnight: repaint only the surfaces holding one, then re-arm. */
   private armMidnight() {
     const now = new Date(), next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
@@ -234,7 +244,7 @@ export class Engine {
     if (m === this.mode) return;
     const b = this.book; this.mode = m; this.audio.setPreview(null);
     b.opts.hint = m === 'view'; b.hovered = null; b.playAll = false; b.markAll();
-    if (m === 'edit') { this.emit('chat', false); this.emit('mode', m); this.setTab(this.tab); return; }
+    if (m === 'edit') { this.panels = panelVars(); this.emit('chat', false); this.emit('mode', m); this.setTab(this.tab); return; }
     this.toys.showRing(null); this.siteBack = 0; this.setSelection(this.sel.surf, null);
     this.emit('mode', m); this.toast('Chế độ xem — bấm “✎ Chỉnh sửa sách” để sửa tiếp');
   }
@@ -306,7 +316,7 @@ export class Engine {
     const editing = this.mode === 'edit';
     if (editing && this.tab === 'page') {
       // straight top-down, page canvases map 1:1 onto screen rectangles between the panels
-      const L = cssVar('--L'), R = cssVar('--R'), T = cssVar('--T'), B = 70;
+      const { L, R, T } = this.panels, B = 70;
       const availW = Math.max(200, innerWidth - L - R - 60), availH = Math.max(200, innerHeight - T - B - 50);
       let cx = 0, cz = 0, w = 2 * PW, h = PH;
       if (book.spread === 0) { const c = book.corners('cover'); cx = (c[0]!.x + c[2]!.x) / 2; cz = (c[0]!.z + c[2]!.z) / 2; w = CW; h = CH; }
@@ -317,7 +327,7 @@ export class Engine {
       return;
     }
     if (editing && this.tab === 'scene') {
-      const L = cssVar('--L'), R = cssVar('--R');
+      const { L, R } = this.panels;
       const frac = (innerWidth - L - R) / innerWidth, d = Math.max(9.5 / (2 * tanX * frac), 6.4 / (2 * tanY)), el = THREE.MathUtils.degToRad(60);
       const shift = ((L - R) / 2) / innerWidth * 2 * tanX * d;
       tLook.set(.1 - shift, 0, -.1); tPos.set(tLook.x, Math.sin(el) * d, tLook.z + Math.cos(el) * d);
@@ -330,7 +340,7 @@ export class Engine {
       const d = Math.max(3.5 / (2 * tanX), 1.3 / (2 * tanY)) * (camera.aspect < 1 ? 1.03 : 1.16), el = THREE.MathUtils.degToRad(cam.openEl || 70); // portrait (tablets) is width-bound: spend the side margin on a bigger book
       tLook.set(0, .04, .02); tPos.set(0, Math.sin(el) * d, tLook.z + Math.cos(el) * d);
     }
-    if (editing) { const L = cssVar('--L'), R = cssVar('--R'); const sh = (R - L) / innerWidth * 2 * tanX * tPos.distanceTo(tLook) * .5; tLook.x += sh; tPos.x += sh; }
+    if (editing) { const { L, R } = this.panels; const sh = (R - L) / innerWidth * 2 * tanX * tPos.distanceTo(tLook) * .5; tLook.x += sh; tPos.x += sh; }
     else { tPos.x += this.mouse.x * .12; tPos.z += this.mouse.y * .08; }
   }
   snapCamera() { this.cameraTarget(); this.camPos.copy(this.tPos); this.camLook.copy(this.tLook); }
@@ -426,16 +436,23 @@ export class Engine {
     if (this.mode === 'edit' && e.dataTransfer?.files.length && !(e.target as Element | null)?.closest?.('.stage,.upload')) this.toast('Thả ảnh lên một trang sách để chèn ảnh nhé 📖');
   };
   private onResize = () => {
+    this.panels = panelVars();
     this.camera.aspect = innerWidth / innerHeight; this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, MAX_PIXEL_RATIO)); // browser zoom / another monitor changes DPR and fires resize
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, this.dprCap)); // browser zoom / another monitor changes DPR and fires resize
     this.renderer.setSize(innerWidth, innerHeight);
   };
 
   /* ---------- loop ---------- */
   private startLoop(onFirstFrame: () => void) {
-    const clock = new THREE.Clock(); let elapsed = 0, first = true;
+    const clock = new THREE.Clock(), t0 = performance.now(); let elapsed = 0, first = true, acc = 0, n = 0;
     this.renderer.setAnimationLoop(() => {
-      const dt = Math.min(clock.getDelta(), .05), { book, camera } = this;
+      const raw = clock.getDelta(), dt = Math.min(raw, .05), { book, camera } = this;
+      // skip the first 3 s (shader compile / texture uploads) and tab-switch gaps; judge every 120 frames
+      if (raw < .25 && performance.now() - t0 > 3000) { acc += raw; n++; }
+      if (n === 120) {
+        const cap = nextPixelRatioCap(this.dprCap, devicePixelRatio, acc / n); acc = n = 0;
+        if (cap !== this.dprCap) { this.dprCap = cap; this.renderer.setPixelRatio(Math.min(devicePixelRatio, cap)); }
+      }
       if (!this.paused) elapsed += dt;
       book.update(dt, this.mode === 'edit' && this.tab === 'page');
       this.cameraTarget();

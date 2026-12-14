@@ -131,17 +131,6 @@ describe('serving', () => {
     expect((await app.inject({ url: `/api/s/${t}/assets/${hidden}` })).statusCode).toBe(404);
   });
 
-  it('the legacy /api/import path stores data URLs in the bucket too', async () => {
-    const { call } = await signIn(app, 'a');
-    const res = await call({ method: 'POST', url: '/api/import', payload: { doc: fixture('playroom-assets.json') } });
-    expect(res.statusCode).toBe(201);
-    const rows = await app.db.select().from(assets);
-    expect(rows.length).toBeGreaterThan(0);
-    for (const r of rows) expect(mem.objects.has(r.storageKey!)).toBe(true);
-    const book = (await call({ url: `/api/books/${res.json().id}` })).json();
-    expect(Object.keys(book.assetUrls).sort()).toEqual(rows.map(r => r.id).sort());
-  });
-
   it('import keeps refs the browser already uploaded (own ones only)', async () => {
     const a = await signIn(app, 'a'), b = await signIn(app, 'b');
     const mine = (await upload(a.call, img(1))).id, theirs = (await upload(b.call, img(2))).id;
@@ -157,8 +146,12 @@ describe('housekeeping', () => {
     const used = (await upload(u.call, img(1))).id, unused = (await upload(u.call, img(2))).id;
     const pending = (await start(u.call, img(3))).json();
     mem.put(pending.fullUrl, img(3).full, 'image/webp');
-    await mem.storage.put(`images/${u.id}/stray/full.webp`, webp(1, 1), 'image/webp');
+    const stray = `images/${u.id}/stray/full.webp`;
+    await mem.storage.put(stray, webp(1, 1), 'image/webp');
     await createBook(u.call, docWith(used));
+    // under 1 h old: may be a PUT whose row has not committed yet (storeAsset, migrate-to-bucket)
+    expect(await gcAssets(app.db, mem.storage)).toEqual({ pending: 0, unused: 0, orphans: 0 });
+    mem.objects.get(stray)!.at = Date.now() - 2 * 3_600_000;
     expect(await gcAssets(app.db, mem.storage)).toEqual({ pending: 0, unused: 0, orphans: 1 });
     await app.db.update(assets).set({ createdAt: sql`now() - interval '2 days'` });
     expect(await gcAssets(app.db, mem.storage)).toEqual({ pending: 1, unused: 1, orphans: 0 });

@@ -75,6 +75,18 @@ it('render: crossOrigin images, thumb and full cached apart, the thumb stands in
   restub();
 });
 
+it('render: a failed image is not re-requested on every repaint, only after 30 s', () => {
+  vi.useFakeTimers();
+  const made: { onerror: () => void }[] = [];
+  vi.stubGlobal('Image', class { src = ''; crossOrigin = ''; complete = false; naturalWidth = 0; onload = () => {}; onerror = () => {}; constructor() { made.push(this); } });
+  const url = (r: string) => r;
+  getImage('asset:broken', url); made[0]!.onerror();
+  getImage('asset:broken', url); expect(made).toHaveLength(1);
+  vi.advanceTimersByTime(30_000);
+  getImage('asset:broken', url); expect(made).toHaveLength(2);
+  vi.useRealTimers(); restub();
+});
+
 describe('guest images (IndexedDB v3 "assets" store)', () => {
   const fresh = async () => { const s = new IndexedDbDocStore(); await s.clear(); return s; };
   const rawDoc = () => tx<Doc>('readonly', s => s.get('doc') as IDBRequest<Doc>);

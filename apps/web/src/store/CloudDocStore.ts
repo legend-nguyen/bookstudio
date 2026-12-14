@@ -183,7 +183,8 @@ export class CloudDocStore implements DocStore {
 /** Removes every `user:<id>:*` entry (logout, account deletion). */
 export const wipeUserCache = (userId: string) => tx('readwrite', s => s.delete(IDBKeyRange.bound(`user:${userId}:`, `user:${userId};`, false, true)));
 /** The guest book of this device ready for POST /api/import: its images already uploaded (guest thumbs reused), so the
- *  doc holds only `asset:<uuid>` refs the server keeps; unconverted legacy data URLs ride along in `assets`. Null = none. */
+ *  doc holds only `asset:<uuid>` refs the server keeps; images normalize could not read (old SVGs) become empty frames,
+ *  as in importDoc (the server would refuse them and fail the whole import). Null = none. */
 export async function guestForImport(): Promise<Doc | null> {
   const g = new IndexedDbDocStore(), doc = await g.load().catch(() => null);
   if (!doc) return null;
@@ -191,6 +192,6 @@ export async function guestForImport(): Promise<Doc | null> {
   mapStrings(doc, s => (ASSET_REF.test(s) && ids.set(s, ''), s)); // only what the book shows; "Ảnh của bạn" stays on the device
   try { for (const ref of ids.keys()) { const img = g.image(ref); ids.set(ref, img ? 'asset:' + (await uploadImage(img)).id : ref); } }
   finally { g.close(); }
-  return { ...parseDoc(mapStrings(doc, s => ids.get(s) || s)), assets: g.legacyAssets() };
+  return { ...parseDoc(mapStrings(doc, s => ids.get(s) || s)), assets: {} };
 }
 export const clearGuest = () => new IndexedDbDocStore().clear();

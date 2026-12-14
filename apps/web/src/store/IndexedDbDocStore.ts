@@ -91,8 +91,6 @@ export class IndexedDbDocStore implements DocStore {
   removeAsset(ref: string) { const id = ref.slice(6); delete this.assets[id]; this.revoke(id); if (this.images.delete(id)) void tx('readwrite', s => s.delete(id), IMAGES).catch(() => undefined); }
   /** The normalized image behind a ref (guest → account upload reuses it), if it has one. */
   image(ref: string): NormalizedImage | undefined { return this.images.get(ref.slice(6)); }
-  /** Unconverted legacy data URLs (see `assets`). */
-  legacyAssets() { return { ...this.assets }; }
   /** Legacy export format: every image embedded as a (WebP) data URL in `assets`. */
   async exportDoc(doc: Doc): Promise<Doc> {
     const assets = { ...this.assets };

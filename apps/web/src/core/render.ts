@@ -33,6 +33,7 @@ export const THUMB_PX = 320;
 const cache = new Map<string, HTMLImageElement>();
 let onLoad: (src: string) => void = () => {};
 export const onImageLoaded = (f: (src: string) => void) => { onLoad = f; };
+export const clearImages = () => { cache.clear(); tocLayout.clear(); };
 const ready = (im: HTMLImageElement | undefined) => (im?.complete && im.naturalWidth ? im : null);
 export function getImage(src: string, assetUrl: RenderCtx['assetUrl'], size: ImageSize = 'full'): HTMLImageElement | null {
   if (!src || src.startsWith('art:')) return null;
@@ -41,7 +42,8 @@ export function getImage(src: string, assetUrl: RenderCtx['assetUrl'], size: Ima
   if (!im) {
     const real = assetUrl(src, size); if (!real) return null;
     // remote (bucket) images need CORS so the page canvas stays untainted for the WebGL texture upload
-    const img = new Image(); img.crossOrigin = 'anonymous'; img.onload = () => onLoad(src); img.onerror = () => cache.delete(key); img.src = real; cache.set(key, img); im = img;
+    // a failed image retries after 30 s (fresh signed URL), not on every 30 fps repaint of an animated page
+    const img = new Image(); img.crossOrigin = 'anonymous'; img.onload = () => onLoad(src); img.onerror = () => setTimeout(() => cache.delete(key), 30_000); img.src = real; cache.set(key, img); im = img;
   }
   // while the full image of a frame that grew past the thumb loads, the thumb stands in
   return ready(im) ?? (size === 'full' ? ready(cache.get(src + '|thumb')) : null);
