@@ -73,7 +73,7 @@ export function NumberField({ label, b, min, max, step = 1, def = 0, kind = 'ran
  *  arrow keys) picks which part shows. Only the overflowing axis can move; nothing renders when the image fits exactly. */
 export function CropField({ src, ar, bx, by }: { src: string; ar: number; bx: Binding<number | undefined>; by: Binding<number | undefined> }) {
   const [nat, setNat] = useState<{ src: string; w: number; h: number } | null>(null), win = useRef<HTMLDivElement>(null);
-  useEffect(() => { const im = new Image(); im.onload = () => setNat({ src, w: im.naturalWidth, h: im.naturalHeight }); im.src = src; return () => { im.onload = null; }; }, [src]);
+  useEffect(() => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => setNat({ src, w: im.naturalWidth, h: im.naturalHeight }); im.src = src; return () => { im.onload = null; }; }, [src]);
   const n = nat?.src === src ? nat : null, s = n ? Math.min(232 / n.w, 160 / n.h) : 0, dw = n ? n.w * s : 0, dh = n ? n.h * s : 0;
   const ww = Math.min(dw, dh * ar), wh = Math.min(dh, dw / ar), horiz = dw - ww > dh - wh, room = horiz ? dw - ww : dh - wh, b = horiz ? bx : by;
   if (!n || room < 2) return null;
@@ -91,7 +91,9 @@ export function CropField({ src, ar, bx, by }: { src: string; ar: number; bx: Bi
     e.preventDefault(); e.stopPropagation(); set((b.get() ?? .5) + d * .05, false);
   };
   return <Row label="Vị trí ảnh" col>
-    <div className="crop" style={{ width: dw, height: dh, backgroundImage: `url(${JSON.stringify(src)})` }}>
+    <div className="crop" style={{ width: dw, height: dh }}>
+      {/* an <img>, not a CSS background: bucket URLs must always load with CORS or the browser caches a copy the canvas can't use */}
+      <img src={src} crossOrigin="anonymous" alt="" draggable={false} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} />
       <div ref={win} className="crop-win" role="slider" tabIndex={0} aria-label={horiz ? 'Vị trí ảnh theo chiều ngang' : 'Vị trí ảnh theo chiều dọc'} aria-orientation={horiz ? 'horizontal' : 'vertical'}
         aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(v0 * 100)} style={{ width: ww, height: wh, transform: tf(v0) }} onPointerDown={down} onKeyDown={key} />
     </div>

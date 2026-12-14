@@ -28,7 +28,7 @@ export default function DebugPages() {
     const paintAll = () => {
       surfaces.forEach((s, i) => {
         const c = canvases.current[i]?.getContext('2d');
-        if (c) renderPage(c, s, { theme, doc, assetUrl: r => store.assetUrl(r), t, playing, hint: s.id !== 'cover', surfId: s.id, skipId: null });
+        if (c) renderPage(c, s, { theme, doc, assetUrl: (r, z) => store.assetUrl(r, z), t, playing, hint: s.id !== 'cover', surfId: s.id, skipId: null });
       });
       gallery.forEach((g, i) => {
         const c = canvases.current[surfaces.length + i]?.getContext('2d');

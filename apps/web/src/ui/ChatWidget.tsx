@@ -43,7 +43,7 @@ function ChatWidget() {
   const engine = useEngine(), cfg = useSiteDoc().chat, open = useUi(u => u.chatOpen), store = useAccount(s => s.store);
   const view = useUi(u => u.mode) === 'view', owner = view && store instanceof CloudDocStore ? store : null; // the editor shows the visitor launcher (preview)
   const toggle = (v = !open) => useUi.setState({ chatOpen: v });
-  const img = cfg.icon === 'image' && engine.store.assetUrl(cfg.iconImage);
+  const img = cfg.icon === 'image' && engine.store.assetUrl(cfg.iconImage, 'thumb');
   const style = { display: cfg.enabled || owner ? undefined : 'none', '--chat-bg': cfg.color, '--chat-fg': ink(cfg.color) } as CSSProperties;
 
   return (
@@ -52,7 +52,7 @@ function ChatWidget() {
       <div className="chat-panel">{open && <LetterPanel onClose={() => toggle(false)} />}</div>
       {owner ? <MailboxButton store={owner} className="chat-launch mb-launch" />
         : <button className="chat-launch" aria-label={cfg.title || 'Gửi lời nhắn'} aria-expanded={open} onClick={() => toggle()}>
-          {img ? <img src={img} alt="" /> : ICONS[cfg.icon as keyof typeof ICONS] ?? ICONS.bubble}
+          {img ? <img src={img} alt="" crossOrigin="anonymous" /> : ICONS[cfg.icon as keyof typeof ICONS] ?? ICONS.bubble}
         </button>}
     </div>
   );

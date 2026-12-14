@@ -19,6 +19,7 @@ writeFileSync(fn + '/.vc-config.json', JSON.stringify({ runtime: 'nodejs22.x', h
 writeFileSync(fn + '/package.json', '{"type":"module"}');
 writeFileSync(out + '/config.json', JSON.stringify({
   version: 3,
+  crons: [{ path: '/api/cron/gc', schedule: '0 3 * * *' }], // daily 03:00 UTC; needs CRON_SECRET in the Vercel env (else the route is 404)
   routes: [{ handle: 'filesystem' }, { src: '/api(/.*)?', dest: '/api' }, { src: '/(.*)', dest: '/index.html' }], // SPA fallback (/s/<token>, deep links)
 }, null, 1));
 console.log('vercel output ready:', out);

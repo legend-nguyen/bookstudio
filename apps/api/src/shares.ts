@@ -4,7 +4,7 @@ import { publishedDoc, type Doc } from '@bs/shared';
 import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { App } from './app';
-import { pgAssetStorage } from './assets';
+import { assetIds, assetUrls, sendAsset, SizeQuery } from './assets';
 import { audioIds, keepTracks, readyTracks } from './audio';
 import { meta, notFound, owned, Params, UUID } from './books';
 import type { Tx } from './db';
@@ -106,7 +106,8 @@ export function shareRoutes(app: App) {
     })
       .from(bookShares).innerJoin(books, eq(books.id, bookShares.bookId)).leftJoin(bookStats, eq(bookStats.bookId, books.id)).where(live(req.params.token));
     if (!s?.doc) throw notFound();
-    return { ...meta(s.doc), doc: s.doc, publishedAt: s.publishedAt, like: likes.view(user, jar, s), mailbox: { guestbookEnabled: s.guestbookEnabled, publicCount: s.publicCount } };
+    return { ...meta(s.doc), doc: s.doc, publishedAt: s.publishedAt, like: likes.view(user, jar, s), mailbox: { guestbookEnabled: s.guestbookEnabled, publicCount: s.publicCount },
+      assetUrls: await assetUrls(db, app.storage, s.ownerId, assetIds(s.doc)) }; // published_doc's images only
   });
 
   // a song of the published copy: ready, rights confirmed, owned by the book's owner; anything else is the same 404
@@ -122,17 +123,16 @@ export function shareRoutes(app: App) {
     return { ...(await app.storage.presignGet(a.key)), title: a.title, artist: a.artist, gainDb: a.gainDb };
   });
 
-  app.get('/api/s/:token/assets/:assetId', { config: publicLimit(600), schema: { params: TokenParams.extend({ assetId: z.string() }) } }, async (req, reply) => {
+  app.get('/api/s/:token/assets/:assetId', { config: publicLimit(600), schema: { params: TokenParams.extend({ assetId: z.string() }), querystring: SizeQuery } }, async (req, reply) => {
     reply.header('X-Robots-Tag', 'noindex');
     const { assetId } = req.params;
     if (!UUID.test(assetId)) throw notFound();
     // only images the published copy uses (hidden pages are gone from it), owned by the book's owner
-    const [a] = await db.select({ mime: assets.mime }).from(bookShares)
+    const [a] = await db.select({ a: assets }).from(bookShares)
       .innerJoin(books, eq(books.id, bookShares.bookId))
       .innerJoin(assets, and(eq(assets.id, assetId), eq(assets.ownerId, books.ownerId)))
       .where(and(live(req.params.token), sql`strpos(${bookShares.publishedDoc}::text, ${`"asset:${assetId}"`}) > 0`));
-    const bytes = a && await pgAssetStorage(db).get(assetId);
-    if (!a || !bytes) throw notFound();
-    return reply.header('Cache-Control', 'private, max-age=300').type(a.mime).send(bytes); // short: turning sharing off bites within minutes
+    if (!a) throw notFound();
+    return sendAsset(app, reply, a.a, req.query.size);
   });
 }

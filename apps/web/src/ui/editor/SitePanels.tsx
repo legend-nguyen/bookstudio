@@ -41,7 +41,7 @@ export function SiteInspector() {
   const onSet = (_k: string, live: boolean) => { engine.applySite(); if (!live) engine.commit(); };
   const replies: Binding<string> = { get: () => c.replies.join(', '), set: (v, live) => bind(c, 'replies', onSet).set(v.split(',').map(x => x.trim()).filter(Boolean), live) };
   const icon = (k: ChatIcon) => { if (k === 'image' && !c.iconImage) { ctl.chatIcon(); return; } bind(c, 'icon', onSet).set(k, false); };
-  const iconImg = c.iconImage && engine.store.assetUrl(c.iconImage);
+  const iconImg = c.iconImage && engine.store.assetUrl(c.iconImage, 'thumb');
   return (
     <aside className="panel right" id="right">
       <div className="sec"><h3>🏠 Trang chủ</h3>
@@ -56,7 +56,7 @@ export function SiteInspector() {
             {(Object.keys(ICONS) as Exclude<ChatIcon, 'image'>[]).map(k => <button key={k} className={c.icon === k ? 'on' : ''} title={CHAT_ICON_LABELS[k]} aria-label={CHAT_ICON_LABELS[k]}
               style={{ background: c.color, color: '#2a1606' }} onClick={() => icon(k)}>{ICONS[k]}</button>)}
             <button className={c.icon === 'image' ? 'on' : ''} title={CHAT_ICON_LABELS.image} aria-label={CHAT_ICON_LABELS.image} style={{ background: c.color }} onClick={() => icon('image')}>
-              {iconImg ? <img src={iconImg} alt="" /> : '⬆'}</button>
+              {iconImg ? <img src={iconImg} alt="" crossOrigin="anonymous" /> : '⬆'}</button>
           </div></div>
           {c.icon === 'image' && <div className="btns" style={{ marginTop: 6 }}><button className="btn" onClick={() => ctl.chatIcon()}>⬆ Đổi ảnh biểu tượng</button></div>}
           <ColorField label="Màu nút" b={bind(c, 'color', onSet)} sw={sw} />

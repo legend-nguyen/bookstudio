@@ -1,11 +1,10 @@
 import { sql } from 'drizzle-orm';
 import {
-  bigint, bigserial, boolean, char, check, customType, index, integer, jsonb, pgEnum, pgTable, primaryKey, real, text, timestamp, unique, uuid, varchar,
+  bigint, bigserial, boolean, char, check, customType, index, integer, jsonb, pgEnum, pgTable, primaryKey, real, text, timestamp, unique, uniqueIndex, uuid, varchar,
 } from 'drizzle-orm/pg-core';
 import type { Doc } from '@bs/shared';
 
 const citext = customType<{ data: string }>({ dataType: () => 'citext' });
-const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
 const tstz = (name: string) => timestamp(name, { withTimezone: true });
 const pk = () => uuid('id').primaryKey().defaultRandom();
 const createdAt = () => tstz('created_at').notNull().defaultNow();
@@ -54,18 +53,25 @@ export const bookRevisions = pgTable('book_revisions', {
 export const assets = pgTable('assets', {
   id: pk(),
   ownerId: uuid('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  sha256: char('sha256', { length: 64 }).notNull(),
+  sha256: char('sha256', { length: 64 }).notNull(), // of the stored bytes (the WebP for bucket images)
   mime: text('mime').notNull(),
   bytes: integer('bytes').notNull(),
   width: integer('width'),
   height: integer('height'),
   createdAt: createdAt(),
-}, t => [unique('assets_owner_sha256_uq').on(t.ownerId, t.sha256)]);
+  // Phase 15a: bytes in the bucket (images/<ownerId>/<id>/full.webp, thumb.webp); always set since 15b (nullable from the asset_blobs era)
+  storageKey: text('storage_key').unique(),
+  thumbKey: text('thumb_key'), // null = the full image serves as its own thumb
+  thumbBytes: integer('thumb_bytes'),
+  sourceSha256: char('source_sha256', { length: 64 }), // of the ORIGINAL file the browser normalized: re-dropping it skips the upload
+  format: text('format').notNull().default('webp'),
+  status: text('status', { enum: ['pending', 'ready'] }).notNull().default('ready'),
+}, t => [
+  unique('assets_owner_sha256_uq').on(t.ownerId, t.sha256),
+  uniqueIndex('assets_owner_source_sha256_uq').on(t.ownerId, t.sourceSha256).where(sql`${t.sourceSha256} is not null`),
+  check('assets_status_check', sql`${t.status} in ('pending', 'ready')`),
+]);
 
-export const assetBlobs = pgTable('asset_blobs', {
-  assetId: uuid('asset_id').primaryKey().references(() => assets.id, { onDelete: 'cascade' }),
-  data: bytea('data').notNull(),
-});
 
 export const bookShares = pgTable('book_shares', {
   bookId: uuid('book_id').primaryKey().references(() => books.id, { onDelete: 'cascade' }),
@@ -149,4 +155,4 @@ export const audioTracks = pgTable('audio_tracks', {
 ]);
 
 /** Every table, children first — used by tests to TRUNCATE. */
-export const ALL_TABLES = ['audio_tracks', 'book_messages', 'user_blocks', 'book_stats', 'user_like_sets', 'book_shares', 'asset_blobs', 'assets', 'book_revisions', 'books', 'sessions', 'users'] as const;
+export const ALL_TABLES = ['audio_tracks', 'book_messages', 'user_blocks', 'book_stats', 'user_like_sets', 'book_shares', 'assets', 'book_revisions', 'books', 'sessions', 'users'] as const;

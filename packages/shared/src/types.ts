@@ -88,18 +88,24 @@ export interface Doc {
   cover: Cover; pages: Page[]; toys: Toy[];
   /** Absent in older docs: the engine fills the theme's defaults (defaultMusic). */
   music?: MusicSettings;
-  /** Uploaded images as data URLs, keyed by asset id. Only the DocStore touches this. */
+  /** Exported files and pre-15a guest docs only: images as data URLs keyed by asset id. Only the DocStore touches this. */
   assets: Record<string, string>;
 }
+
+/** An image as every store takes it (apps/web core/images/normalize.ts): WebP ≤1600 px + ≤320 px thumb, metadata stripped. */
+export interface NormalizedImage { full: Blob; thumb: Blob; width: number; height: number; /** of the original file */ sourceSha256: string; bytes: number }
+export type ImageSize = 'full' | 'thumb';
+/** Upload progress (0..1) and cancel, for stores that send the bytes somewhere. */
+export interface PutOptions { progress?: (f: number) => void; signal?: AbortSignal }
 
 export interface DocStore {
   load(): Promise<Doc | null>;
   save(doc: Doc): Promise<void>;
   clear(): Promise<void>;
-  /** Stores an uploaded image, returns `asset:<id>`. Persisted with the next save(). */
-  putAsset(file: Blob): Promise<string>;
-  /** Sync, usable by the canvas renderer. Non-asset refs are returned unchanged. */
-  assetUrl(ref: string): string;
+  /** Stores a normalized image, returns `asset:<id>` (the same id again for an image already stored). */
+  putAsset(img: NormalizedImage, o?: PutOptions): Promise<string>;
+  /** Sync, usable by the canvas renderer ('thumb' for small frames and lists). Non-asset refs are returned unchanged. */
+  assetUrl(ref: string, size?: ImageSize): string;
   /** `asset:<id>` refs of every stored image, oldest first (the editor's "Ảnh của bạn" list). */
   listAssets(): string[];
   /** Drops an image from that list (the caller checks the doc no longer uses it). Persisted with the next save(). */

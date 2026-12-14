@@ -2,6 +2,9 @@
 // setTimeout exists in every runtime shared targets (browser, Node).
 declare function setTimeout(fn: () => void, ms?: number): number;
 declare function clearTimeout(id: number | undefined): void;
-/** Opaque here (DocStore.putAsset signature only); merges with the real DOM Blob in apps. */
+/** Opaque here (DocStore / NormalizedImage only); merges with the real DOM Blob in apps. */
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 interface Blob {}
+/** Opaque here (DocStore.putAsset options only); merges with the real DOM AbortSignal in apps. */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+interface AbortSignal {}

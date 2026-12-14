@@ -8,6 +8,7 @@ import { ELEMENT_TYPES, newPage, themeTemplates, type ElementKind } from '../../
 import type { Theme } from '../../themes/types';
 import { useDoc, useEngine } from '../engineContext';
 import { clickable, useCtl } from './fields';
+import { useUi } from '../store';
 
 /* thumbnails as data URLs, cached per theme */
 const thumbs = new Map<string, string>();
@@ -33,11 +34,11 @@ function Tile({ spec, label, extra = '', children }: { spec: AddSpec; label: str
 
 export function Toolbox() {
   const engine = useEngine(), ctl = useCtl(), doc = useDoc(), th = engine.theme, pal = th.palette, store = engine.store;
-  const [, bump] = useReducer((n: number) => n + 1, 0), [over, setOver] = useState(false);
+  const [, bump] = useReducer((n: number) => n + 1, 0), [over, setOver] = useState(false), uploads = useUi(s => s.uploads);
   const assets = store.listAssets().reverse();
   const tplThumb = (key: string) => thumb(th.key + ':tpl:' + key, 160, 100, x => {
     const p = newPage(th, key), [c, cx] = mkCanvas(PX, PY);
-    renderPage(cx, p, { theme: th, doc, assetUrl: r => store.assetUrl(r), t: 1.4, playing: false, hint: false, surfId: p.id });
+    renderPage(cx, p, { theme: th, doc, assetUrl: (r, z) => store.assetUrl(r, z), t: 1.4, playing: false, hint: false, surfId: p.id });
     x.drawImage(c, 0, 0, 160, 100);
   });
   const done = (n: number, msg: string) => { bump(); if (n) engine.toast(msg); };
@@ -50,10 +51,12 @@ export function Toolbox() {
         <div className={'upload' + (over ? ' over' : '')} {...clickable(() => ctl.pickImages(ups => done(ups.length, `Đã thêm ${ups.length} ảnh — kéo thả vào trang nhé ✨`)))}
           onDragOver={e => { e.preventDefault(); e.stopPropagation(); setOver(true); }} onDragLeave={() => setOver(false)}
           onDrop={e => { e.preventDefault(); e.stopPropagation(); setOver(false); void ctl.upload([...e.dataTransfer.files]).then(ups => done(ups.length, `Đã thêm ${ups.length} ảnh ✨`)); }}>
-          ⬆ Tải ảnh lên<small>PNG, JPG, SVG… hoặc kéo ảnh từ máy thả thẳng lên trang</small>
+          ⬆ Tải ảnh lên<small>JPG, PNG, WebP, GIF ≤ 15 MB, hoặc kéo ảnh thả thẳng lên trang. Ảnh được tối ưu thành WebP; thông tin máy chụp, vị trí GPS bị xoá.</small>
         </div>
+        {uploads.length > 0 && <div className="pagelist" aria-live="polite" style={{ marginTop: 8 }}>{uploads.map(j => <div key={j.id} className="pg trk"><span>{j.name}<progress max={1} value={j.p} aria-label={'Đang tải ' + j.name} style={{ width: '100%' }} /></span>
+          <i title="Huỷ" aria-label={'Huỷ tải lên: ' + j.name} {...clickable(j.cancel)}>✕</i></div>)}</div>}
         {assets.length > 0 && <div className="grid" style={{ marginTop: 8 }}>{assets.map(ref => <Tile key={ref} spec={{ kind: 'image', o: { src: ref } }} label="Ảnh" extra="mini">
-          <img src={store.assetUrl(ref)} alt="" />
+          <img src={store.assetUrl(ref, 'thumb')} alt="" crossOrigin="anonymous" />
           <button className="del" title="Xoá ảnh" aria-label="Xoá ảnh" draggable={false} onKeyDown={e => e.stopPropagation()}
             onClick={e => { e.stopPropagation(); void ctl.removeAsset(ref).then(ok => { if (ok) done(1, 'Đã xoá ảnh 🗑'); }); }}>✕</button>
         </Tile>)}</div>}

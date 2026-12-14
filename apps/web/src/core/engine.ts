@@ -31,7 +31,10 @@ export interface EngineEvents {
   site: number;
   /** Music player (throttled). */
   audio: AudioState;
+  /** Images being optimized / uploaded (progress 0..1, cancel). */
+  uploads: UploadJob[];
 }
+export interface UploadJob { id: string; name: string; p: number; cancel: () => void }
 type Listener = (v: never) => void;
 
 declare global { interface Window { __app?: Engine } }
@@ -76,7 +79,7 @@ export class Engine {
     this.camera = new THREE.PerspectiveCamera(CAMERA_FOV, innerWidth / innerHeight, CAMERA_NEAR, CAMERA_FAR);
     this.camera.up.set(...CAMERA_UP); // keeps "screen up" = −z in every view, incl. straight top-down
 
-    this.book = new Book(this.scene, renderer, r => store.assetUrl(r));
+    this.book = new Book(this.scene, renderer, (r, s) => store.assetUrl(r, s));
     this.toys = new ToyManager(this.scene);
     this.audio = new AudioManager({ music: () => this.music, pages: () => this.spreadPages(), viewing: () => this.mode === 'view', trackSource: r => store.trackSource(r), saveGain: (r, db) => store.saveGain(r, db) }, s => this.emit('audio', s));
   }
@@ -136,6 +139,8 @@ export class Engine {
     document.fonts.removeEventListener('loadingdone', this.repaintAll);
     onImageLoaded(() => {});
     this.audio.dispose(); this.book.dispose(); this.toys.dispose(); this.env?.dispose(); this.env = null;
+    // StrictMode/HMR reuse this canvas's GL context: leftover UNPACK_FLIP_Y makes the next renderer's empty 3D textures fail (texImage3D INVALID_OPERATION)
+    const gl = this.renderer.getContext(); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     this.envRT.dispose(); this.pmrem.dispose(); this.renderer.dispose();
     this.listeners.clear();
     if (window.__app === this) delete window.__app;
@@ -162,10 +167,14 @@ export class Engine {
   }
   /** Status reported by the store outside a save() call (cloud retries, offline). */
   setSaveStatus(s: SaveStatus) { this.emit('saveStatus', s); }
+  private lastSave: Promise<void> = Promise.resolve();
   private save() {
     this.saveTimer = undefined;
-    this.store.save(this.doc).then(() => this.emit('saveStatus', 'saved'), () => this.emit('saveStatus', 'error'));
+    (this.lastSave = this.store.save(this.doc)).then(() => this.emit('saveStatus', 'saved'), () => this.emit('saveStatus', 'error'));
   }
+  /** Resolves once every edit so far is saved, rejects if that save failed: before deleting a book, whose images the server
+   *  frees only when no other saved book of the user uses them. */
+  saveNow() { if (this.saveTimer !== undefined) { clearTimeout(this.saveTimer); this.save(); } return this.lastSave; }
   // repaint page(s) after data change; per-frame safe (no React update)
   markDirty(id?: string | null) { if (id) this.book.markDirty(id); else this.book.markAll(); }
   private repaintAll = () => { this.book.markAll(); };
@@ -248,6 +257,7 @@ export class Engine {
   }
   setInline(id: string | null) { this.inline = id; this.emit('inline', id); }
   toast(msg: string) { this.emit('toast', msg); }
+  setUploads(jobs: UploadJob[]) { this.emit('uploads', jobs); }
 
   /* ---------- editor stages: one overlay div per visible surface, glued to the 3D page every frame ---------- */
   registerStage(id: string, el: HTMLElement) {

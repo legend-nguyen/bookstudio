@@ -59,10 +59,10 @@ function ElementPanel({ el }: { el: Element }) {
     </>;
   }
   if (el.type === 'image') {
-    const isArt = el.src?.startsWith('art:'), real = isArt || !el.src ? '' : engine.store.assetUrl(el.src);
+    const isArt = el.src?.startsWith('art:'), real = isArt || !el.src ? '' : engine.store.assetUrl(el.src, 'thumb'); // previews ≤ 232 px
     const art: Binding<string> = { get: () => isArt ? el.src.slice(4) : '', set: (v, live) => f(el)('src').set(v ? 'art:' + v : '', live) };
     body = <>
-      <div className="row">{real && <img src={real} style={{ width: 72, height: 52, objectFit: 'cover', borderRadius: 8 }} />}
+      <div className="row">{real && <img src={real} crossOrigin="anonymous" style={{ width: 72, height: 52, objectFit: 'cover', borderRadius: 8 }} />}
         <div className="btns" style={{ flex: 1 }}><button className="btn pri" onClick={() => ctl.act('img')}>⬆ {el.src && !isArt ? 'Thay ảnh' : 'Tải ảnh lên'}</button></div></div>
       <SelectField label="Tranh động" b={art} opts={[['', isArt ? '— bỏ tranh —' : '— (đang dùng ảnh) —'], ...Object.entries(th.arts).map(([k, v]): [string, string] => [k, v.label])]} />
       <SelectField label="Cách vừa khung" b={f(el)('fit')} opts={[['cover', 'Lấp đầy'], ['contain', 'Vừa khít']]} seg />
@@ -168,7 +168,7 @@ function PagePanel() {
       </>}
       {bg.type === 'image' && <>
         <div className="btns" style={{ marginTop: 8 }}><button className="btn pri" onClick={() => ctl.bgImage()}>⬆ {bg.src ? 'Đổi ảnh nền' : 'Chọn ảnh nền'}</button></div>
-        {bg.src && <CropField src={engine.store.assetUrl(bg.src)} ar={PX / surfH(id)} bx={bind(bg, 'posX', onSet)} by={bind(bg, 'posY', onSet)} />}
+        {bg.src && <CropField src={engine.store.assetUrl(bg.src, 'thumb')} ar={PX / surfH(id)} bx={bind(bg, 'posX', onSet)} by={bind(bg, 'posY', onSet)} />}
         <NumberField label="Làm tối" b={bind(bg, 'dim', onSet)} min={0} max={.8} step={.05} />
       </>}
     </div>

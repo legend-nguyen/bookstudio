@@ -14,6 +14,8 @@ const ConfigSchema = z.object({
   LIKE_COOKIE_SECRET: z.string().min(32), // HMAC key of the anonymous-likes cookie
   COOKIE_SECURE: z.enum(['true', 'false']).default('false').transform(s => s === 'true'),
   // Phase 14b music uploads: any S3-compatible bucket (private). All six or none — without them the audio routes answer 503.
+  CRON_SECRET: z.string().min(16).optional(), // Vercel Cron's bearer token for /api/cron/gc; unset = the route is 404
+  IMAGE_QUOTA_MB: z.coerce.number().int().positive().default(300), // phase 15a: per-account images in the bucket (full + thumb, pending included)
   S3_PROVIDER: z.enum(['b2', 'r2', 's3']).optional(),
   S3_ENDPOINT: url.optional(), // https://s3.<region>.backblazeb2.com · https://<account>.r2.cloudflarestorage.com · https://s3.<region>.amazonaws.com
   S3_REGION: z.string().min(1).optional(), // 'auto' for r2

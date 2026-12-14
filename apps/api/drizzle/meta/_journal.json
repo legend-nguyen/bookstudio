@@ -29,6 +29,20 @@
       "when": 1797076524612,
       "tag": "0003_audio_tracks",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797256240638,
+      "tag": "0004_images_bucket",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797259029790,
+      "tag": "0005_drop_asset_blobs",
+      "breakpoints": true
     }
   ]
 }

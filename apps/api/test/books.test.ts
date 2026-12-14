@@ -3,9 +3,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { parseDoc } from '@bs/shared';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { gcAssets } from '../src/assets';
+import { gcAssets, storeAsset } from '../src/assets';
 import { ALL_TABLES, assets, bookRevisions, bookShares, books } from '../src/db/schema';
-import { ORIGIN, signIn, testApp, truncate, type Caller, type TestApp } from './helpers';
+import { buildApp } from '../src/app';
+import { config, ORIGIN, signIn, truncate, type Caller, type TestApp } from './helpers';
+import { memoryStorage } from './memStorage';
 
 const FIXTURES = new URL('../../../fixtures/', import.meta.url);
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(name, FIXTURES), 'utf8')) as Record<string, unknown>;
@@ -15,14 +17,13 @@ const PNG = dataBytes((fixture('playroom-assets.json').assets as Record<string, 
 const PNG2 = Buffer.from(PNG); PNG2[PNG2.length - 1]! ^= 1; // same header, different sha256
 
 let app: TestApp;
-beforeAll(async () => { app = await testApp(); });
+const mem = memoryStorage(); // images always go to the bucket since 15b
+beforeAll(async () => { app = await buildApp(config, { storage: mem.storage }); });
 afterAll(() => app.close());
 beforeEach(() => truncate(app));
 
-const upload = (call: Caller, bytes: Uint8Array, name = 'a.png') => {
-  const form = new FormData(); form.append('file', new Blob([new Uint8Array(bytes)]), name);
-  return call({ method: 'POST', url: '/api/assets', payload: form });
-};
+/** The legacy /api/import path (bytes stored as they are). Browser uploads are in images.test.ts. */
+const upload = (u: { id: string }, bytes: Uint8Array) => storeAsset(app.tx, mem.storage, u.id, Buffer.from(bytes));
 const createBook = async (call: Caller, doc: unknown = defaultDoc()) => {
   const res = await call({ method: 'POST', url: '/api/books', payload: { doc } });
   expect(res.statusCode).toBe(201);
@@ -38,7 +39,7 @@ describe('books CRUD', () => {
     const { call } = await signIn(app, 'a');
     const id = await createBook(call);
     const list = (await call({ url: '/api/books' })).json();
-    expect(list).toEqual([{ id, title: 'Bìa sách', themeKey: 'playroom', version: 1, updatedAt: expect.any(String), shared: false, likeCount: 0 }]);
+    expect(list).toEqual([{ id, title: 'Bìa sách', themeKey: 'playroom', version: 1, updatedAt: expect.any(String), shared: false, likeCount: 0, unreadCount: 0, pendingCount: 0 }]);
     const got = (await call({ url: `/api/books/${id}` })).json();
     expect(got).toMatchObject({ id, version: 1, likeCount: 0 });
     expect(got.doc).toEqual(parseDoc(defaultDoc()));
@@ -129,40 +130,36 @@ describe('revisions', () => {
 });
 
 describe('assets', () => {
-  it('sniffs, dedupes per user and serves bytes with long immutable caching', async () => {
-    const { call } = await signIn(app, 'a');
-    const r1 = await upload(call, PNG, 'x.jpg'), r2 = await upload(call, PNG), r3 = await upload(call, PNG2);
-    expect(r1.statusCode).toBe(200);
-    expect(r2.json().id).toBe(r1.json().id);
-    expect(r3.json().id).not.toBe(r1.json().id);
-    const [row] = await app.db.select().from(assets).where(eq(assets.id, r1.json().id));
-    expect(row).toMatchObject({ mime: 'image/png', bytes: PNG.length, sha256: createHash('sha256').update(PNG).digest('hex') });
+  it('legacy images: sniffed, deduped per user, bucket only (no Postgres bytes)', async () => {
+    const u = await signIn(app, 'a'), { call } = u;
+    const r1 = await upload(u, PNG), r2 = await upload(u, PNG), r3 = await upload(u, PNG2);
+    expect(r2).toBe(r1);
+    expect(r3).not.toBe(r1);
+    const [row] = await app.db.select().from(assets).where(eq(assets.id, r1));
+    expect(row).toMatchObject({ mime: 'image/png', format: 'png', storageKey: `images/${u.id}/${r1}/full.png`, status: 'ready', bytes: PNG.length, sha256: createHash('sha256').update(PNG).digest('hex') });
     expect(row!.width).toBeGreaterThan(0);
+    expect(Buffer.from(mem.objects.get(row!.storageKey!)!.bytes).equals(PNG)).toBe(true);
+    const got = await call({ url: `/api/assets/${r1}` });
+    expect([got.statusCode, got.headers['cache-control'], mem.keyOf(got.headers.location!)]).toEqual([302, 'private, max-age=300', row!.storageKey]);
+    await expect(storeAsset(app.tx, null, u.id, PNG)).rejects.toMatchObject({ statusCode: 503 });
 
-    const got = await call({ url: `/api/assets/${r1.json().id}` });
-    expect(got.statusCode).toBe(200);
-    expect(got.rawPayload.equals(PNG)).toBe(true);
-    expect(got.headers).toMatchObject({ 'content-type': 'image/png', etag: `"${row!.sha256}"`, 'cache-control': 'private, max-age=31536000, immutable' });
-    expect((await call({ url: `/api/assets/${r1.json().id}`, headers: { 'if-none-match': `"${row!.sha256}"` } })).statusCode).toBe(304);
-
-    const bad = await upload(call, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), 'a.png');
-    expect([bad.statusCode, bad.json().error.code]).toEqual([415, 'unsupported_image']);
+    await expect(upload(u, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'))).rejects.toMatchObject({ statusCode: 415 });
   });
 
   it('a saved doc may reference its own assets', async () => {
-    const { call } = await signIn(app, 'a');
-    const assetId = (await upload(call, PNG)).json().id;
+    const u = await signIn(app, 'a'), { call } = u;
+    const assetId = await upload(u, PNG);
     const id = await createBook(call, withTitle('asset:' + assetId));
     expect((await call({ url: `/api/books/${id}` })).json().doc.cover.title).toBe('asset:' + assetId);
   });
 
   it('assets:gc deletes only old, unreferenced assets', async () => {
-    const { call } = await signIn(app, 'a');
-    const used = (await upload(call, PNG)).json().id, unused = (await upload(call, PNG2)).json().id;
+    const u = await signIn(app, 'a'), { call } = u;
+    const used = await upload(u, PNG), unused = await upload(u, PNG2);
     await createBook(call, withTitle('asset:' + used));
-    expect(await gcAssets(app.db)).toBe(0); // within the 1-day grace
+    expect((await gcAssets(app.db, null)).unused).toBe(0); // within the 1-day grace
     await app.db.update(assets).set({ createdAt: sql`now() - interval '2 days'` });
-    expect(await gcAssets(app.db)).toBe(1);
+    expect((await gcAssets(app.db, null)).unused).toBe(1);
     expect((await app.db.select({ id: assets.id }).from(assets)).map(a => a.id)).toEqual([used]);
     expect((await call({ url: `/api/assets/${unused}` })).statusCode).toBe(404);
   });
@@ -171,7 +168,7 @@ describe('assets', () => {
 describe('ownership isolation', () => {
   it("another user's ids are 404 everywhere, never 403", async () => {
     const a = await signIn(app, 'a'), b = await signIn(app, 'b');
-    const id = await createBook(a.call), assetId = (await upload(a.call, PNG)).json().id;
+    const id = await createBook(a.call), assetId = await upload(a, PNG);
     await put(a.call, id, 1, withTitle('A'));
     const [rev] = await revisions(id);
     const bookB = await createBook(b.call);
@@ -190,12 +187,12 @@ describe('ownership isolation', () => {
     ]) expect(res.statusCode).toBe(404);
     expect((await put(b.call, bookB, 1, withTitle('asset:' + assetId))).json().error.code).toBe('unknown_asset');
     // same bytes uploaded by B is B's own asset
-    expect((await upload(b.call, PNG)).json().id).not.toBe(assetId);
+    expect(await upload(b, PNG)).not.toBe(assetId);
     expect((await a.call({ url: `/api/books/${id}` })).json().version).toBe(2);
   });
 
   it('every route requires a user', async () => {
-    for (const [method, url] of [['GET', '/api/books'], ['POST', '/api/books'], ['POST', '/api/assets'], ['POST', '/api/import'], ['DELETE', '/api/me']] as const)
+    for (const [method, url] of [['GET', '/api/books'], ['POST', '/api/books'], ['POST', '/api/assets/uploads'], ['POST', '/api/assets/urls'], ['POST', '/api/import'], ['DELETE', '/api/me']] as const)
       expect((await app.inject({ method, url, headers: { origin: 'http://localhost:5173' }, payload: method === 'GET' ? undefined : {} })).statusCode).toBe(401);
   });
 });
@@ -220,7 +217,7 @@ describe('import', () => {
 
     const refs = [...new Set(JSON.stringify(book.doc).match(/asset:[0-9a-f-]{36}/g) ?? [])];
     expect(refs.length).toBe(new Set(Object.values(srcAssets)).size);
-    for (const ref of refs) expect((await call({ url: `/api/assets/${ref.slice(6)}` })).statusCode).toBe(200);
+    for (const ref of refs) expect((await call({ url: `/api/assets/${ref.slice(6)}` })).statusCode).toBe(302);
     expect((await revisions(res.json().id)).map(r => r.reason)).toEqual(['import']);
   });
 });
@@ -254,8 +251,8 @@ describe('share links', () => {
   const token = (url: string) => url.split('/s/')[1]!;
 
   it('viewers get the published copy only: no hidden pages, no images used only there, no unpublished edits', async () => {
-    const { call } = await signIn(app, 'a');
-    const shown = (await upload(call, PNG)).json().id as string, hidden = (await upload(call, PNG2)).json().id as string;
+    const u = await signIn(app, 'a'), { call } = u;
+    const shown = await upload(u, PNG), hidden = await upload(u, PNG2);
     const doc = defaultDoc() as { pages: Pg[] };
     doc.pages[1] = { ...doc.pages[1]!, title: 'asset:' + shown };
     doc.pages[2] = { ...doc.pages[2]!, title: 'asset:' + hidden, shareHidden: true };
@@ -267,11 +264,11 @@ describe('share links', () => {
     expect((await call({ url: '/api/books' })).json()[0].shared).toBe(true);
     const pub = await view(`/api/s/${t}`);
     expect(pub.headers['x-robots-tag']).toBe('noindex');
-    expect(Object.keys(pub.json())).toEqual(['title', 'themeKey', 'doc', 'publishedAt', 'like', 'mailbox']);
+    expect(Object.keys(pub.json())).toEqual(['title', 'themeKey', 'doc', 'publishedAt', 'like', 'mailbox', 'assetUrls']);
     expect((pub.json().doc.pages as Pg[]).map(p => p.id)).toEqual(doc.pages.filter(p => !p.shareHidden).map(p => p.id));
     expect(pub.body).not.toContain(hidden);
     const img = await view(`/api/s/${t}/assets/${shown}`);
-    expect([img.statusCode, img.headers['cache-control'], img.headers['content-type']]).toEqual([200, 'private, max-age=300', 'image/png']);
+    expect([img.statusCode, img.headers['cache-control']]).toEqual([302, 'private, max-age=300']);
     expect((await view(`/api/s/${t}/assets/${hidden}`)).statusCode).toBe(404);
 
     expect((await put(call, id, 1, withTitle('Bản nháp', doc))).statusCode).toBe(200);

@@ -1,23 +1,37 @@
 // Logged-in persistence: the server copy (PUT with If-Match) plus a per-user IndexedDB cache (`user:<id>:book:<id>`)
-// that holds unsent edits until the server has them. Images live on the server as `asset:<uuid>`.
-import { ASSET_REF, DATA_URL, deepClone, mapStrings, mapTracks, parseDoc, type Doc, type DocStore, type LikeState, type TrackRef } from '@bs/shared';
+// that holds unsent edits until the server has them. Images are `asset:<uuid>`: WebP in the bucket, shown by signed URLs.
+import { ASSET_REF, DATA_URL, deepClone, mapStrings, mapTracks, parseDoc, type Doc, type DocStore, type ImageSize, type LikeState, type NormalizedImage, type PutOptions, type TrackRef } from '@bs/shared';
 import { userTracks } from '../core/audio/tracks';
 import type { Engine } from '../core/engine';
+import { hex, ImageError, normalizeImage } from '../core/images/normalize';
 import { ApiError, api } from './api';
-import { cloudAudio, localSource, saveCloudGain, saveLocalGain, signedSource } from './audioLibrary';
-import { fileToDataURL, IndexedDbDocStore, tx } from './IndexedDbDocStore';
+import { AssetUrls, type UrlMap } from './assetUrls';
+import { cloudAudio, localSource, putFile, saveCloudGain, saveLocalGain, signedSource } from './audioLibrary';
+import { blobToDataUrl, IndexedDbDocStore, tx } from './IndexedDbDocStore';
 
 interface Cached { doc: Doc; base: number; dirty: boolean }
-interface Remote { version: number; doc: Doc; likeCount?: number; unreadCount?: number; pendingCount?: number }
+interface Remote { version: number; doc: Doc; likeCount?: number; unreadCount?: number; pendingCount?: number; assetUrls?: UrlMap }
 /** The owner's letters waiting: unread, and public ones waiting for approval. */
 export interface LetterCounts { unread: number; pending: number }
 export type ConflictChoice = 'local' | 'server';
 const BACKOFF = [2e3, 5e3, 15e3, 30e3, 60e3];
 
-const blobToDataUrl = (b: Blob) => new Promise<string>((res, rej) => {
-  const fr = new FileReader(); fr.onload = () => res(fr.result as string); fr.onerror = () => rej(fr.error ?? new Error('FileReader')); fr.readAsDataURL(b);
-});
 const fetchBlob = async (url: string) => { const r = await fetch(url); if (!r.ok) throw new ApiError(r.status, 'asset', 'Không tải được ảnh.'); return r.blob(); };
+const fetchUrls = (ids: string[]) => api<UrlMap>('/api/assets/urls', { method: 'POST', body: { ids } });
+type Started = { id: string; existing?: true; urls?: UrlMap[string]; fullUrl?: string; thumbUrl?: string; headers?: Record<string, string> };
+
+/** One image to the account: start (quota, dedupe) → both files straight to the bucket → complete (the server checks them).
+ *  A cancelled or failed upload leaves a pending row; `assets:gc` removes it after an hour. */
+export async function uploadImage(img: NormalizedImage, o: PutOptions = {}): Promise<{ id: string; urls?: UrlMap[string] }> {
+  if (!navigator.onLine) throw new ApiError(0, 'offline', 'Đang ngoại tuyến – chưa tải ảnh lên được.');
+  const sha256 = hex(await crypto.subtle.digest('SHA-256', await img.full.arrayBuffer()));
+  const r = await api<Started>('/api/assets/uploads', { method: 'POST', body: { sourceSha256: img.sourceSha256, sha256, bytes: img.full.size, thumbBytes: img.thumb.size, width: img.width, height: img.height } });
+  if (r.existing) { o.progress?.(1); return r; }
+  const done = [0, 0], total = img.full.size + img.thumb.size, signal = o.signal ?? new AbortController().signal;
+  const part = (i: number, b: Blob) => (f: number) => { done[i] = f * b.size; o.progress?.((done[0]! + done[1]!) / total); };
+  await Promise.all([putFile(r.fullUrl!, r.headers!, img.full, part(0, img.full), signal), putFile(r.thumbUrl!, r.headers!, img.thumb, part(1, img.thumb), signal)]);
+  return api<{ id: string; urls?: UrlMap[string] }>(`/api/assets/${r.id}/complete`, { method: 'POST' });
+}
 
 export class CloudDocStore implements DocStore {
   private engine: Engine | null = null;
@@ -27,6 +41,8 @@ export class CloudDocStore implements DocStore {
   private waiters: [() => void, (e: unknown) => void][] = [];
   private refs = new Set<string>();
   private afterAttach: (() => Promise<void>) | null = null;
+  // signed URLs come with every GET of the book; images not (yet) in the map go through the same-origin 302 route
+  private urls = new AssetUrls((id, z) => '/api/assets/' + id + (z === 'thumb' ? '?size=thumb' : ''), fetchUrls);
 
   private gotLikes: (n: number) => void = () => {};
   private likeCount = new Promise<number>(res => { this.gotLikes = res; });
@@ -40,7 +56,7 @@ export class CloudDocStore implements DocStore {
   async getLike(): Promise<LikeState> { return { count: await this.likeCount, liked: false, canToggle: false, reason: 'owner' }; }
   onLetters(f: () => void) { this.letterSubs.add(f); return () => { this.letterSubs.delete(f); }; }
   setLetters(c: LetterCounts) { this.letters = c; this.letterSubs.forEach(f => f()); }
-  private got(r: Remote) { this.gotLikes(r.likeCount ?? 0); this.setLetters({ unread: r.unreadCount ?? 0, pending: r.pendingCount ?? 0 }); }
+  private got(r: Remote) { this.urls.set(r.assetUrls); this.gotLikes(r.likeCount ?? 0); this.setLetters({ unread: r.unreadCount ?? 0, pending: r.pendingCount ?? 0 }); }
   // no polling (Neon scales to zero): the counts and a newer server copy come when the tab is looked at again
   private onVisible = () => { if (document.visibilityState === 'visible' && this.engine && !this.closed) void this.refresh(); };
   private get key() { return `user:${this.userId}:book:${this.bookId}`; }
@@ -55,6 +71,9 @@ export class CloudDocStore implements DocStore {
       // edits from an earlier offline session; refresh too so the owner's like count arrives (it never adopts while dirty)
       if (c.dirty) { this.latest = doc; this.seq++; this.afterAttach = () => { void this.refresh(); return this.flush(); }; }
       else this.afterAttach = this.refresh;
+      // one URL call before the first paint (bounded: a cold server must not hold the cached copy back); the rest use the 302 route
+      const ids = this.listAssets().map(r => r.slice(6));
+      if (ids.length && navigator.onLine) await Promise.race([fetchUrls(ids).then(m => this.urls.set(m), () => undefined), new Promise(r => setTimeout(r, 1500))]);
       return doc;
     }
     const r = await api<Remote>(`/api/books/${this.bookId}`), doc = parseDoc(r.doc);
@@ -65,7 +84,7 @@ export class CloudDocStore implements DocStore {
   /** Called once the engine has booted: remote copies and save status go through it from now on. */
   attach(engine: Engine) { this.engine = engine; void this.afterAttach?.(); this.afterAttach = null; }
   /** Stops syncing (logout / account deletion): nothing is written after this. */
-  close() { this.closed = true; clearTimeout(this.retry); removeEventListener('online', this.flush); removeEventListener('visibilitychange', this.onVisible); }
+  close() { this.closed = true; this.urls.close(); clearTimeout(this.retry); removeEventListener('online', this.flush); removeEventListener('visibilitychange', this.onVisible); }
 
   /** Server copy + counts (load, tab visible again, mailbox opened). */
   refresh = async () => {
@@ -126,13 +145,12 @@ export class CloudDocStore implements DocStore {
   private track(doc: unknown) { mapStrings(doc, s => (ASSET_REF.test(s) && this.refs.add(s), s)); }
 
   async clear() { await tx('readwrite', s => s.delete(this.key)); }
-  async putAsset(file: Blob) {
-    if (!navigator.onLine) throw new ApiError(0, 'offline', 'Đang ngoại tuyến – chưa tải ảnh lên được.');
-    const form = new FormData(); form.append('file', await fetchBlob((await fileToDataURL(file)).src)); // same downscale as guest mode
-    const ref = 'asset:' + (await api<{ id: string }>('/api/assets', { method: 'POST', body: form })).id;
-    this.refs.add(ref); return ref;
+  async putAsset(img: NormalizedImage, o?: PutOptions) {
+    const r = await uploadImage(img, o);
+    if (r.urls) this.urls.set({ [r.id]: r.urls });
+    const ref = 'asset:' + r.id; this.refs.add(ref); return ref;
   }
-  assetUrl(ref: string) { return ref.startsWith('asset:') ? '/api/assets/' + ref.slice(6) : ref; }
+  assetUrl(ref: string, size: ImageSize = 'full') { return ref.startsWith('asset:') ? this.urls.url(ref.slice(6), size) : ref; }
   listAssets() { return [...this.refs]; }
   // the server file goes with `npm run assets:gc` once nothing references it
   removeAsset(ref: string) { this.refs.delete(ref); }
@@ -143,11 +161,12 @@ export class CloudDocStore implements DocStore {
     for (const ref of refs) assets[ref.slice(6)] = await blobToDataUrl(await fetchBlob(this.assetUrl(ref)));
     return { ...deepClone(doc), assets };
   }
-  /** A legacy/guest export: its data URLs are uploaded and the refs rewritten (dangling refs become empty, as on the server). */
+  /** A legacy/guest export: its data URLs are normalized + uploaded and the refs rewritten (dangling refs and images that
+   *  are not JPG/PNG/WebP/GIF, e.g. old SVGs, become empty, as on the server). */
   async importDoc(json: unknown): Promise<Doc> {
     const src = parseDoc(json), ids = new Map<string, string>(), urls: string[] = [];
     mapStrings({ ...src, assets: Object.values(src.assets) }, s => (DATA_URL.test(s) && urls.push(s), s));
-    for (const u of urls) if (!ids.has(u)) ids.set(u, await this.putAsset(await fetchBlob(u)));
+    for (const u of urls) if (!ids.has(u)) ids.set(u, await normalizeImage(await fetchBlob(u)).then(n => this.putAsset(n), e => { if (e instanceof ImageError) return ''; throw e; }));
     const ref = (u: string | undefined) => (u && ids.get(u)) ?? '';
     const doc = parseDoc(mapStrings({ ...src, assets: {} }, s => ASSET_REF.test(s) ? ref(src.assets[s.slice(6)]) : DATA_URL.test(s) ? ref(s) : s));
     // songs of another account would make every save fail (the server only takes the owner's tracks)
@@ -163,9 +182,15 @@ export class CloudDocStore implements DocStore {
 /* ---------- account-level IndexedDB chores (this module owns the per-user keys) ---------- */
 /** Removes every `user:<id>:*` entry (logout, account deletion). */
 export const wipeUserCache = (userId: string) => tx('readwrite', s => s.delete(IDBKeyRange.bound(`user:${userId}:`, `user:${userId};`, false, true)));
-/** The guest book of this device, legacy export format, or null. */
-export async function guestExport(): Promise<Doc | null> {
+/** The guest book of this device ready for POST /api/import: its images already uploaded (guest thumbs reused), so the
+ *  doc holds only `asset:<uuid>` refs the server keeps; unconverted legacy data URLs ride along in `assets`. Null = none. */
+export async function guestForImport(): Promise<Doc | null> {
   const g = new IndexedDbDocStore(), doc = await g.load().catch(() => null);
-  return doc && g.exportDoc(doc);
+  if (!doc) return null;
+  const ids = new Map<string, string>();
+  mapStrings(doc, s => (ASSET_REF.test(s) && ids.set(s, ''), s)); // only what the book shows; "Ảnh của bạn" stays on the device
+  try { for (const ref of ids.keys()) { const img = g.image(ref); ids.set(ref, img ? 'asset:' + (await uploadImage(img)).id : ref); } }
+  finally { g.close(); }
+  return { ...parseDoc(mapStrings(doc, s => ids.get(s) || s)), assets: g.legacyAssets() };
 }
 export const clearGuest = () => new IndexedDbDocStore().clear();

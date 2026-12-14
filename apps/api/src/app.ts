@@ -1,11 +1,12 @@
+import { timingSafeEqual } from 'node:crypto';
 import cookie from '@fastify/cookie';
-import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import { Google } from 'arctic';
 import { sql } from 'drizzle-orm';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { hasZodFastifySchemaValidationErrors, serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import { audioRoutes } from './audio';
+import { gcAssets, imageRoutes } from './assets';
+import { audioRoutes, gcAudio } from './audio';
 import { authRoutes, type GoogleClient } from './auth/routes';
 import { bookRoutes } from './books';
 import { shareRoutes } from './shares';
@@ -35,7 +36,6 @@ export async function buildApp(config: Config, opts: { google?: GoogleClient; lo
 
   await app.register(cookie);
   await app.register(rateLimit, { global: false }); // opted into per route (auth, uploads, import)
-  await app.register(multipart);
 
   // CSRF guard: every mutating request must come from our own origin
   app.addHook('onRequest', async req => {
@@ -62,8 +62,16 @@ export async function buildApp(config: Config, opts: { google?: GoogleClient; lo
     catch (e) { req.log.error(e); return reply.code(503).send({ ok: false, db: 'down' }); }
   });
 
+  // daily (scripts/vercel-output.mjs crons): the same as npm run assets:gc + audio:gc; Vercel sends `Authorization: Bearer <CRON_SECRET>`
+  app.get('/api/cron/gc', async req => {
+    const want = Buffer.from(`Bearer ${config.CRON_SECRET}`), got = Buffer.from(req.headers.authorization ?? '');
+    if (!config.CRON_SECRET || got.length !== want.length || !timingSafeEqual(got, want)) throw httpError(404, 'not_found', 'Không tìm thấy.');
+    return { images: await gcAssets(db, storage), audio: storage && await gcAudio(db, storage) };
+  });
+
   authRoutes(app, opts.google ?? new Google(config.GOOGLE_CLIENT_ID, config.GOOGLE_CLIENT_SECRET, `${config.APP_ORIGIN}/api/auth/google/callback`));
   bookRoutes(app);
+  imageRoutes(app);
   audioRoutes(app);
   shareRoutes(app);
   return app;

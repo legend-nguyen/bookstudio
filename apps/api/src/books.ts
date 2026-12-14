@@ -3,7 +3,7 @@ import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import type { App } from './app';
-import { MAX_IMAGE, pgAssetStorage, storeAsset } from './assets';
+import { assetIds, assetUrls, deleteBookImages, storeAsset } from './assets';
 import { audioIds, keepTracks, readyTracks } from './audio';
 import type { Db, Tx } from './db';
 import { assets, bookMessages, bookRevisions, books, bookShares, bookStats } from './db/schema';
@@ -80,7 +80,7 @@ export const owned = (userId: string, id: string) => {
 };
 
 export function bookRoutes(app: App) {
-  const { db, tx } = app;
+  const { db, tx, storage } = app;
   const auth = { onRequest: app.requireUser }; // before the body is read: anonymous uploads never get parsed
   const docLimit = { ...auth, bodyLimit: MAX_DOC + 64 * 1024 };
   const create = (ownerId: string, src: Doc, reason?: 'import') => tx(async t => {
@@ -104,7 +104,7 @@ export function bookRoutes(app: App) {
     const [b] = await db.select({ id: books.id, version: books.version, doc: books.doc, updatedAt: books.updatedAt, ...counts })
       .from(books).leftJoin(bookStats, eq(bookStats.bookId, books.id)).where(owned(req.user!.id, req.params.id));
     if (!b) throw notFound();
-    return b;
+    return { ...b, assetUrls: await assetUrls(db, storage, req.user!.id, assetIds(b.doc)) }; // one map instead of one request per image
   });
 
   app.put('/api/books/:id', { ...docLimit, schema: { params: Params, body: DocBody } }, async (req, reply) => {
@@ -125,6 +125,8 @@ export function bookRoutes(app: App) {
   app.delete('/api/books/:id', { ...auth, schema: { params: Params } }, async (req, reply) => {
     const r = await db.update(books).set({ deletedAt: sql`now()` }).where(owned(req.user!.id, req.params.id)).returning({ id: books.id });
     if (!r.length) throw notFound();
+    // no way back from 'Sách của tôi': its images go now (a bucket error only leaves orphans for the daily gc)
+    await deleteBookImages(db, storage, req.user!.id, req.params.id).catch(e => req.log.error(e));
     return reply.code(204).send();
   });
 
@@ -165,25 +167,6 @@ export function bookRoutes(app: App) {
     });
   });
 
-  /* ---------- assets ---------- */
-  app.post('/api/assets', { ...auth, config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async req => {
-    const file = await req.file({ limits: { fileSize: MAX_IMAGE, files: 1 } });
-    if (!file) throw httpError(400, 'no_file', 'Thiếu tệp ảnh.');
-    return { id: await storeAsset(tx, req.user!.id, await file.toBuffer()) };
-  });
-
-  app.get('/api/assets/:id', { ...auth, schema: { params: Params } }, async (req, reply) => {
-    if (!UUID.test(req.params.id)) throw notFound();
-    const [a] = await db.select({ mime: assets.mime, sha256: assets.sha256 }).from(assets).where(and(eq(assets.id, req.params.id), eq(assets.ownerId, req.user!.id)));
-    if (!a) throw notFound();
-    const etag = `"${a.sha256}"`;
-    reply.header('ETag', etag).header('Cache-Control', 'private, max-age=31536000, immutable');
-    if (req.headers['if-none-match'] === etag) return reply.code(304).send();
-    const bytes = await pgAssetStorage(db).get(req.params.id);
-    if (!bytes) throw notFound();
-    return reply.type(a.mime).send(bytes);
-  });
-
   /* ---------- import of a guest/legacy export (images inlined as data URLs) ---------- */
   app.post('/api/import', {
     ...auth, bodyLimit: 64 * 1024 * 1024, config: { rateLimit: { max: 10, timeWindow: '1 minute' } }, schema: { body: DocBody },
@@ -191,10 +174,13 @@ export function bookRoutes(app: App) {
     const userId = req.user!.id, src = parse(req.body.doc), ids = new Map<string, string>(); // data URL → asset id
     const inline: string[] = [];
     mapStrings({ ...src, assets: Object.values(src.assets) }, s => { if (DATA_URL.test(s)) inline.push(s); return s; });
-    for (const url of inline) if (!ids.has(url)) ids.set(url, await storeAsset(tx, userId, decodeDataUrl(url)));
+    for (const url of inline) if (!ids.has(url)) ids.set(url, await storeAsset(tx, storage, userId, decodeDataUrl(url)));
     const ref = (url: string | undefined) => (url && ids.has(url) ? 'asset:' + ids.get(url) : '');
+    // refs the browser already uploaded through /api/assets/uploads stay when they are this account's
+    const own = assetIds({ ...src, assets: {} }).filter(i => !(i in src.assets));
+    const mine = new Set(own.length ? (await db.select({ id: assets.id }).from(assets).where(and(eq(assets.ownerId, userId), inArray(assets.id, own)))).map(r => r.id) : []);
     // 'asset:<key>' → the image stored for doc.assets[key] (dangling refs become an empty frame); inline data URLs too
-    const mapped = mapStrings({ ...src, assets: {} }, s => ASSET_REF.test(s) ? ref(src.assets[s.slice(6)]) : DATA_URL.test(s) ? ref(s) : s) as Doc;
+    const mapped = mapStrings({ ...src, assets: {} }, s => ASSET_REF.test(s) ? (s.slice(6) in src.assets ? ref(src.assets[s.slice(6)]) : mine.has(s.slice(6)) ? s : '') : DATA_URL.test(s) ? ref(s) : s) as Doc;
     const doc = keepTracks(mapped, await readyTracks(db, userId, audioIds(mapped))); // another account's songs are not exported: their refs go
     return reply.code(201).send(await create(userId, await storableDoc(db, userId, doc), 'import'));
   });

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Engine } from '../core/engine';
 import type { DocStore } from '@bs/shared';
 import { CloudDocStore } from '../store/CloudDocStore';
+import { IndexedDbDocStore } from '../store/IndexedDbDocStore';
 import { bindEngine, useUi } from './store';
 import { EngineContext } from './engineContext';
 
@@ -24,10 +25,11 @@ export function SceneCanvas({ store, children }: { store: DocStore; children: Re
     canvas.addEventListener('webglcontextlost', lost);
     let alive = true;
     engine.boot().then(
-      () => { if (alive) { setEngine(engine); useUi.setState({ ready: true }); if (store instanceof CloudDocStore) store.attach(engine); } },
+      () => { if (alive) { setEngine(engine); useUi.setState({ ready: true }); if (store instanceof CloudDocStore) store.attach(engine);
+        if (store instanceof IndexedDbDocStore && store.migrated) { engine.toast(`Đã tối ưu ${store.migrated} ảnh trong sách`); store.migrated = 0; } } },
       e => { console.error('[book-studio] boot', e); if (alive) setFailed(NO_GL); },
     );
-    return () => { alive = false; canvas.removeEventListener('webglcontextlost', lost); unbind(); engine.dispose(); setEngine(null); setFailed(null); useUi.setState(useUi.getInitialState()); };
+    return () => { alive = false; canvas.removeEventListener('webglcontextlost', lost); unbind(); engine.dispose(); if (store instanceof IndexedDbDocStore) store.close(); setEngine(null); setFailed(null); useUi.setState(useUi.getInitialState()); };
   }, [store]);
   return (
     <>

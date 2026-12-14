@@ -71,6 +71,9 @@ function Shelf() {
   });
   const remove = (b: BookMeta) => run(async () => {
     if (!await ask(`Xoá sách “${b.title}”? Sách sẽ biến mất khỏi kệ.`, 'Xoá')) return;
+    // the open book's unsaved edits first: the server keeps an image only if a saved book still uses it
+    const saved = await Promise.race([engine.saveNow().then(() => true, () => false), new Promise<boolean>(r => setTimeout(r, 10_000, false))]); // offline retries never settle
+    if (!saved) { engine.toast('Chưa lưu được sách đang mở nên chưa xoá, thử lại sau nhé.'); return; }
     await api(`/api/books/${b.id}`, { method: 'DELETE' });
     const rest = (books ?? []).filter(x => x.id !== b.id);
     if (b.id === bookId) openBook(rest[0]?.id ?? await createBook('playroom'));

@@ -72,12 +72,12 @@ export async function saveLocalGain(ref: TrackRef, db: number) { const r = await
 /* ---------- signed in: the bucket ---------- */
 interface Upload { id: string; existing?: true; uploadUrl?: string; headers?: Record<string, string> }
 /** The PUT goes straight to the bucket (XHR for upload progress); the signed headers must be sent exactly. */
-const putFile = (url: string, headers: Record<string, string>, body: Blob, progress: (f: number) => void, signal: AbortSignal) => new Promise<void>((res, rej) => {
+export const putFile = (url: string, headers: Record<string, string>, body: Blob, progress: (f: number) => void, signal: AbortSignal) => new Promise<void>((res, rej) => {
   const x = new XMLHttpRequest(); x.open('PUT', url);
   for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
   x.upload.onprogress = e => { if (e.lengthComputable) progress(e.loaded / e.total); };
-  x.onload = () => (x.status < 300 ? res() : rej(new Error(`Kho nhạc từ chối tệp (HTTP ${x.status}).`)));
-  x.onerror = () => rej(new Error('Mất kết nối khi tải nhạc lên, thử lại nhé.'));
+  x.onload = () => (x.status < 300 ? res() : rej(new Error(`Kho lưu trữ từ chối tệp (HTTP ${x.status}).`)));
+  x.onerror = () => rej(new Error('Mất kết nối khi tải lên, thử lại nhé.'));
   x.onabort = () => rej(new DOMException('Đã huỷ', 'AbortError'));
   if (signal.aborted) { x.abort(); return; }
   signal.addEventListener('abort', () => x.abort(), { once: true });

@@ -9,7 +9,8 @@ loadEnv();
 export const config = loadConfig({ ...process.env, DATABASE_URL: process.env.DATABASE_URL_TEST });
 export const ORIGIN = config.APP_ORIGIN;
 
-export const testApp = (google?: GoogleClient) => buildApp(config, google ? { google } : {});
+// no bucket unless a test passes one (memStorage): never the real S3 from .env
+export const testApp = (google?: GoogleClient) => buildApp(config, { storage: null, ...(google ? { google } : {}) });
 export type TestApp = Awaited<ReturnType<typeof testApp>>;
 export const truncate = (app: TestApp) => app.db.execute(sql.raw(`truncate ${ALL_TABLES.join(', ')} cascade`));
 

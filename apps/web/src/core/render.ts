@@ -1,6 +1,6 @@
 // Draws a page (cover or inner page) of the document into a 2D canvas. Port of legacy/src/core/render.js —
 // same numbers, same drawing order. Hit testing moved to @bs/shared (geometry.ts).
-import { expandTokens, type Anim, type Background, type Doc, type Element, type FontKey, type Surface, type TocElement } from '@bs/shared';
+import { expandTokens, type Anim, type ImageSize, type Background, type Doc, type Element, type FontKey, type Surface, type TocElement } from '@bs/shared';
 import type { Theme } from '../themes/types';
 import { rrect, type Ctx2D } from './canvas';
 
@@ -12,8 +12,8 @@ export const fontCss = (o: FontSpec, scale = 1) => `${o.italic ? 'italic ' : ''}
 
 export interface RenderCtx {
   theme: Theme; doc: Doc;
-  /** DocStore.assetUrl — resolves `asset:<id>`, passes other refs through. */
-  assetUrl: (ref: string) => string;
+  /** DocStore.assetUrl — resolves `asset:<id>` (full or thumb), passes other refs through. */
+  assetUrl: (ref: string, size?: ImageSize) => string;
   t?: number; playing?: boolean; hint?: boolean; surfId?: string; skipId?: string | null;
   /** Canvas pixels per page unit; default 1. */
   scale?: number;
@@ -27,17 +27,24 @@ export const fontsReady = () => Promise.race([
 ]).catch(() => {});
 
 /* ---------- images ---------- */
+/** Frames up to this many canvas px on both sides draw the 320 px thumb. */
+export const THUMB_PX = 320;
+// keyed by ref, not URL: a re-signed bucket URL never reloads an image already drawn
 const cache = new Map<string, HTMLImageElement>();
 let onLoad: (src: string) => void = () => {};
 export const onImageLoaded = (f: (src: string) => void) => { onLoad = f; };
-export function getImage(src: string, assetUrl: (ref: string) => string): HTMLImageElement | null {
+const ready = (im: HTMLImageElement | undefined) => (im?.complete && im.naturalWidth ? im : null);
+export function getImage(src: string, assetUrl: RenderCtx['assetUrl'], size: ImageSize = 'full'): HTMLImageElement | null {
   if (!src || src.startsWith('art:')) return null;
-  let im = cache.get(src);
+  const key = size === 'thumb' ? src + '|thumb' : src;
+  let im = cache.get(key);
   if (!im) {
-    const real = assetUrl(src); if (!real) return null;
-    const img = new Image(); img.crossOrigin = 'anonymous'; img.onload = () => onLoad(src); img.src = real; cache.set(src, img); im = img;
+    const real = assetUrl(src, size); if (!real) return null;
+    // remote (bucket) images need CORS so the page canvas stays untainted for the WebGL texture upload
+    const img = new Image(); img.crossOrigin = 'anonymous'; img.onload = () => onLoad(src); img.onerror = () => cache.delete(key); img.src = real; cache.set(key, img); im = img;
   }
-  return im.complete && im.naturalWidth ? im : null;
+  // while the full image of a frame that grew past the thumb loads, the thumb stands in
+  return ready(im) ?? (size === 'full' ? ready(cache.get(src + '|thumb')) : null);
 }
 
 /* ---------- animation ---------- */
@@ -130,7 +137,7 @@ function drawEl(c: Ctx2D, el: Element, ctx: RenderCtx) {
         const art = ctx.theme.arts[el.src.slice(4)];
         if (art) { const k = Math.max(w / 980, h / 596); c.translate((w - 980 * k) / 2, (h - 596 * k) / 2); c.scale(k, k); art.draw(c, 980, 596, ctx.t ?? 1.4); }
       } else {
-        const im = getImage(el.src, ctx.assetUrl);
+        const im = getImage(el.src, ctx.assetUrl, Math.max(w, h) * (ctx.scale ?? 1) <= THUMB_PX ? 'thumb' : 'full');
         if (im) fitImage(c, im, 0, 0, w, h, el.fit || 'cover', el.posX, el.posY);
         else {
           c.fillStyle = 'rgba(110,63,24,.08)'; c.fillRect(0, 0, w, h);

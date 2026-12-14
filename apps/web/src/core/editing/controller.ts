@@ -5,7 +5,8 @@
 import * as THREE from 'three';
 import { z } from 'zod';
 import { COVER_H, PX, PY, SITE_BRAND, clamp, debounce, deepClone, hitTest, isUpload, parseDoc, trackRefs, uid, type Element, type Surface, type Toy } from '@bs/shared';
-import type { Engine, Tab } from '../engine';
+import type { Engine, Tab, UploadJob } from '../engine';
+import { fmtBytes, ImageError, normalizeImage } from '../images/normalize';
 import { ApiError } from '../../store/api';
 import { downloadJSON } from '../../store/IndexedDbDocStore';
 import { THEMES } from '../../themes';
@@ -37,17 +38,13 @@ const SpecSchema = z.object({
 });
 export const parseSpec = (raw: string): AddSpec | null => { try { return SpecSchema.parse(JSON.parse(raw)); } catch { return null; } };
 
-// legacy fileToDataURL reported 0×0 for SVG (→ default 320×240 frame)
-const imageSize = (url: string, svg: boolean) => svg ? Promise.resolve({ width: 0, height: 0 }) : new Promise<{ width: number; height: number }>((res, rej) => {
-  const im = new Image(); im.onload = () => res({ width: im.naturalWidth, height: im.naturalHeight }); im.onerror = () => rej(new Error('image')); im.src = url;
-});
-
 export class EditorController {
   private stages = new Map<string, StageRefs>();
   private hover: { surf: string; id: string } | null = null;
   private drag: Drag | null = null;
   private live = new Set<() => void>();
   private lastSpread = 0;
+  private jobs: UploadJob[] = [];
   private commitSoon = debounce(() => this.engine.commit(), 400);
   /** Book cloth / spine colour: rebuilding the book is heavy, so it trails the colour picker. */
   rebuildBookSoon = debounce(() => this.engine.rebuildBook(), 140);
@@ -284,16 +281,30 @@ export class EditorController {
     const f = document.createElement('input'); f.type = 'file'; f.accept = 'image/*'; f.multiple = multiple;
     f.onchange = async () => cb(await this.upload([...(f.files ?? [])])); f.click();
   }
+  /** Each file → WebP (normalize) → the store, 3 at a time; results in the files' order, failed/cancelled ones left out. */
   async upload(files: File[]) {
-    const out: Upload[] = [], store = this.engine.store;
-    for (const f of files) {
-      if (!f.type.startsWith('image/')) continue;
-      if (f.size > 15e6) { this.engine.toast(`“${f.name}” lớn quá (>15MB)`); continue; }
-      try { const ref = await store.putAsset(f); out.push({ ref, ...await imageSize(store.assetUrl(ref), f.type === 'image/svg+xml') }); }
-      catch (e) { this.engine.toast(e instanceof ApiError ? e.message : `Không đọc được “${f.name}”`); }
-    }
-    if (out.length) this.engine.saveSoon();
-    return out;
+    const eng = this.engine, out: (Upload | null)[] = files.map(() => null);
+    const jobs = (f: (j: UploadJob[]) => UploadJob[]) => { this.jobs = f(this.jobs); eng.setUploads(this.jobs); };
+    const one = async (f: File, i: number) => {
+      const ctrl = new AbortController(), id = uid('u');
+      jobs(j => [...j, { id, name: f.name, p: 0, cancel: () => ctrl.abort() }]);
+      try {
+        const n = await normalizeImage(f);
+        if (ctrl.signal.aborted) return;
+        eng.toast(`Đã tối ưu ảnh: ${fmtBytes(f.size)} → ${fmtBytes(n.full.size)}`);
+        const ref = await eng.store.putAsset(n, { signal: ctrl.signal, progress: p => jobs(j => j.map(x => x.id === id ? { ...x, p } : x)) });
+        if (!ctrl.signal.aborted) out[i] = { ref, width: n.width, height: n.height };
+      } catch (e) {
+        if (ctrl.signal.aborted) return;
+        if (!(e instanceof ImageError || e instanceof ApiError)) console.error('[book-studio] upload', e);
+        eng.toast(`“${f.name}”: ${e instanceof ImageError || e instanceof ApiError ? e.message : 'không tải lên được, thử lại nhé.'}`);
+      } finally { jobs(j => j.filter(x => x.id !== id)); }
+    };
+    let next = 0;
+    await Promise.all([0, 1, 2].map(async () => { while (next < files.length) { const i = next++; await one(files[i]!, i); } }));
+    const ups = out.filter((u): u is Upload => !!u);
+    if (ups.length) eng.saveSoon();
+    return ups;
   }
   /** "Ảnh của bạn" ✕: only images the book no longer shows (doc.assets is keyed by bare id, so it never matches). */
   async removeAsset(ref: string) {

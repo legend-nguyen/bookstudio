@@ -1,4 +1,4 @@
-// npm run storage:cors [-- --dev] — sets the music bucket's CORS through the S3 API (PutBucketCors), then reads it back.
+// npm run storage:cors [-- --dev] — sets the bucket's CORS (songs + images) through the S3 API (PutBucketCors), then reads it back.
 // Origins: APP_ORIGIN, plus http://localhost:5173 when APP_ORIGIN is localhost or with --dev.
 import { createHash } from 'node:crypto';
 import { GetBucketCorsCommand, PutBucketCorsCommand } from '@aws-sdk/client-s3';

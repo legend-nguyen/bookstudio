@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { clamp, lerp, ease, PX, PY, PW, PH, SEG, E, CT, CW, CH, COVER_H, type Doc, type Surface } from '@bs/shared';
 import { mkCanvas, type Ctx2D } from './canvas';
-import { renderPage, isAnimated } from './render';
+import { renderPage, isAnimated, type RenderCtx } from './render';
 import { disposeTree } from './dispose';
 import type { Theme } from '../themes/types';
 
@@ -57,7 +57,7 @@ export class Book {
   NL = 1; MAXS = 1; pageTop0 = 0; coverP = 0;
   leaves: Leaf[] = []; spine!: THREE.Mesh; coverPivot!: THREE.Group;
 
-  constructor(public scene: THREE.Scene, renderer: THREE.WebGLRenderer, private assetUrl: (ref: string) => string) {
+  constructor(public scene: THREE.Scene, renderer: THREE.WebGLRenderer, private assetUrl: RenderCtx['assetUrl']) {
     this.aniso = renderer.capabilities.getMaxAnisotropy();
     scene.add(this.group);
   }

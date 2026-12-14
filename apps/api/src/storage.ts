@@ -14,6 +14,8 @@ export interface BucketStorage {
   presignPut(key: string, o: { type: string; bytes: number }): Promise<string>;
   /** GET URL signed as of the start of the current UTC hour, valid 2 h: the same URL all hour, so the browser's HTTP cache is reused. */
   presignGet(key: string, now?: number): Promise<{ url: string; expiresAt: Date }>;
+  /** Server-side upload (legacy /api/import of data URLs). */
+  put(key: string, bytes: Uint8Array, type: string): Promise<void>;
   head(key: string): Promise<{ bytes: number; type: string } | null>;
   /** The first `n` bytes (a Range request). */
   read(key: string, n: number): Promise<Uint8Array>;
@@ -41,6 +43,7 @@ export function s3Storage(c: S3Config): BucketStorage {
       const signingDate = new Date(now - (now % HOUR));
       return { url: await getSignedUrl(client, new GetObjectCommand({ Bucket, Key }), { expiresIn: 7200, signingDate }), expiresAt: new Date(+signingDate + 2 * HOUR) };
     },
+    async put(Key, Body, ContentType) { await client.send(new PutObjectCommand({ Bucket, Key, Body, ContentType, CacheControl: AUDIO_CACHE })); },
     async head(Key) {
       try { const r = await client.send(new HeadObjectCommand({ Bucket, Key })); return { bytes: r.ContentLength ?? 0, type: r.ContentType ?? '' }; }
       catch (e) { if (status(e) === 404) return null; throw e; }

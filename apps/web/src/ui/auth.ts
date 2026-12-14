@@ -4,8 +4,9 @@ import { create } from 'zustand';
 import { getTheme } from '../themes';
 import { ApiError, api } from '../store/api';
 import { cloudAudio, forgetLocal, localAudio, moveLocalToCloud } from '../store/audioLibrary';
-import { CloudDocStore, clearGuest, guestExport, wipeUserCache, type ConflictChoice } from '../store/CloudDocStore';
-import { IndexedDbDocStore } from '../store/IndexedDbDocStore';
+import { CloudDocStore, clearGuest, guestForImport, wipeUserCache, type ConflictChoice } from '../store/CloudDocStore';
+import { hasGuestDoc, IndexedDbDocStore } from '../store/IndexedDbDocStore';
+import type { UrlMap } from '../store/assetUrls';
 import { SharedDocStore, type MailboxInfo } from '../store/SharedDocStore';
 import { ask } from './ask';
 
@@ -52,7 +53,7 @@ export async function initAccount() {
     return;
   }
   // the guest book exists only once it has been edited (the engine saves on commit)
-  const hasGuest = !!await guestExport().catch(() => null);
+  const hasGuest = await hasGuestDoc().catch(() => false);
   useAccount.setState({ hasGuest, guestOffer: hasGuest && !localStorage.getItem(ASKED(user)) });
 }
 
@@ -70,8 +71,8 @@ export async function initShared(token: string) {
   const meta = document.createElement('meta'); meta.name = 'robots'; meta.content = 'noindex'; document.head.append(meta);
   try {
     // who is reading decides the letters panel (write / "Thư của tôi" vs. the Google sign-in link); a failure = logged out
-    const [r, user] = await Promise.all([api<{ doc: unknown; like: LikeState; mailbox: MailboxInfo }>(`/api/s/${encodeURIComponent(token)}`), getMe()]);
-    useAccount.setState({ user, store: new SharedDocStore(token, parseDoc(r.doc), r.like, r.mailbox) });
+    const [r, user] = await Promise.all([api<{ doc: unknown; like: LikeState; mailbox: MailboxInfo; assetUrls?: UrlMap }>(`/api/s/${encodeURIComponent(token)}`), getMe()]);
+    useAccount.setState({ user, store: new SharedDocStore(token, parseDoc(r.doc), r.like, r.mailbox, r.assetUrls) });
   } catch (e) {
     useAccount.setState({ sharedError: e instanceof ApiError && e.status === 404 ? 'Link này không còn được chia sẻ' : 'Không tải được sách, thử lại sau nhé' });
   }
@@ -92,7 +93,7 @@ export async function createBook(themeKey: string) {
 /** Guest book → account (POST /api/import); the local copy is cleared only once the server has it. The guest's songs
  *  go up first if wanted ('local:' → 'audio:', rights unconfirmed); their blobs are removed only after the import. */
 export async function uploadGuest() {
-  let doc = await guestExport();
+  let doc = await guestForImport();
   if (!doc) return;
   const n = (await localAudio.list().catch(() => ({ count: 0 }))).count;
   const moved = n && await ask(`Đưa cả ${n} bài nhạc lên tài khoản?`, 'Đưa lên') ? await moveLocalToCloud() : new Map<TrackRef, TrackRef>();
