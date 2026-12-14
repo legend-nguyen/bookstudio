@@ -392,6 +392,10 @@ body.edit .nav .acct,body.edit .nav .acct-login,body.edit .nav .share-btn{displa
 .music-pop input[type=range]{width:100%;accent-color:var(--accent)}
 body.edit .nav .music{display:none}
 .qpick{display:flex;flex-direction:column}
+/* ⚙ popover: never taller than the screen; phone landscape (≈ 230–320 px under the nav) → 2-column picker; narrow → full-width sheet under the nav */
+.qpop{max-height:calc(100dvh - 100px);overflow:auto;overscroll-behavior:contain}
+@media (max-height:500px){.qpop{gap:4px;padding:6px}.qpop .acct-who{padding:2px 8px 6px}.qpick{display:grid;grid-template-columns:1fr 1fr;gap:2px}.qpick button:first-child{grid-column:1/-1}}
+@media (max-width:480px){.nav .qpop{position:fixed;left:12px;right:12px;top:80px;min-width:0}}
 .toast.act{pointer-events:auto}.toast.act button{all:unset;cursor:pointer}.toast.act button:focus-visible{text-decoration:underline}
 @media (pointer:coarse){.music-btn{width:44px;height:44px}.music-pop .mctl button{min-height:44px}}
 .pg.trk{cursor:grab}.pg.trk i{font-style:normal;cursor:pointer;opacity:.7;padding:0 3px}.pg.trk i:hover,.pg.trk i:focus-visible{opacity:1}.pg.trk .btn{padding:2px 9px}.pg.trk small{opacity:.65}

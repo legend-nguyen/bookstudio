@@ -33,7 +33,7 @@ export function QualityButton() {
     <div className="acct music" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }} onKeyDown={e => { if (e.key === 'Escape') setOpen(false); }}>
       <button className="music-btn" aria-label="Chất lượng hình ảnh" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>⚙</button>
       {open && (
-        <div className="acct-menu music-pop" role="dialog" aria-label="Chất lượng hình ảnh">
+        <div className="acct-menu music-pop qpop" role="dialog" aria-label="Chất lượng hình ảnh">
           <div className="acct-who"><b>Chất lượng hình ảnh</b><small>{q.auto ? `Tự động · đang: ${QUALITY_LEVELS[q.level]!.label}` : 'Nét hơn có thể chậm, giật trên máy yếu'}</small></div>
           <div role="radiogroup" aria-label="Mức chất lượng" className="qpick">
             {opts.map(o => <button key={o.label} role="radio" aria-checked={o.on} onClick={() => engine.setQuality(o.v)}>{o.on ? '✓ ' : ''}{o.label}</button>)}
