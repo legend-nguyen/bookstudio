@@ -10,10 +10,10 @@ export const CAMERA_FOV = 35, CAMERA_NEAR = 0.05, CAMERA_FAR = 60;
 export const CAMERA_UP = [0, 0, -1] as const;
 /** Renderer (legacy main.js): ACES filmic exposure; PCF soft shadows on. */
 export const TONE_MAPPING_EXPOSURE = 1.05;
-/** Adaptive quality, stepped down by the render loop while frames are slow (< ~45 fps): `book` caps the screen pixel ratio
- *  (the book is drawn at it), `env` = resolution scale of the low-res pass for scenery/theme/toys (1 = single full-res pass). */
+/** Adaptive quality, stepped down by the render loop while frames are slow (< ~45 fps): `dpr` caps the renderer pixel ratio.
+ *  (A split pass — scenery low-res, book full-res — measured no faster: the open book fills ~half the screen and was drawn twice.) */
 export const QUALITY_LEVELS = [
-  { book: 2, env: 1, label: 'Nét nhất' }, { book: 2, env: .6, label: 'Cân bằng' }, { book: 1.5, env: .5, label: 'Mượt' }, { book: 1, env: .5, label: 'Mượt nhất' },
+  { dpr: 2, label: 'Nét nhất' }, { dpr: 1.5, label: 'Cân bằng' }, { dpr: 1, label: 'Mượt' }, { dpr: .75, label: 'Mượt nhất' },
 ] as const;
 /** The visitor's choice, kept per device in localStorage: 'auto' or a QUALITY_LEVELS index; anything else → 'auto'. */
 export type Quality = 'auto' | number;

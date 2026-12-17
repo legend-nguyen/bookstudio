@@ -6,9 +6,10 @@ import { z } from 'zod';
 import type { App } from './app';
 import { notFound, Params, UUID } from './books';
 import type { Db, Tx } from './db';
-import { audioTracks, books, bookShares, users } from './db/schema';
+import { audioTracks, books, bookShares } from './db/schema';
 import { httpError } from './errors';
-import { AUDIO_CACHE, type BucketStorage } from './storage';
+import { AUDIO_CACHE, sweepOrphans, type BucketStorage } from './storage';
+import { lockOwner } from './assets';
 
 const SNIFF = 64 * 1024;
 const MIMES = Object.keys(AUDIO_EXT) as [AudioMime, ...AudioMime[]];
@@ -32,25 +33,12 @@ export const keepTracks = (doc: Doc, keep: Set<string>, local = false) =>
 const usage = (t: Db | Tx, where: SQL | undefined) => t.select({ count: sql<number>`count(*)`.mapWith(Number), bytes: sql<number>`coalesce(sum(${audioTracks.bytes}), 0)`.mapWith(Number) })
   .from(audioTracks).where(where).then(r => r[0]!);
 
-/** Account deletion: the bucket objects first, the rows then go with the user (FK cascade). */
-export async function deleteOwnerAudio(storage: BucketStorage, ownerId: string) {
-  const keys: string[] = [];
-  for await (const k of storage.list(`audio/${ownerId}/`)) keys.push(k);
-  await storage.delete(keys);
-}
-
 /** npm run audio:gc — 'pending' rows older than 1 h (their presigned PUT expired long ago) and objects under audio/ that no row names. */
 export async function gcAudio(db: Db, storage: BucketStorage) {
   const stale = await db.delete(audioTracks).where(and(eq(audioTracks.status, 'pending'), lt(audioTracks.createdAt, sql`now() - interval '1 hour'`)))
     .returning({ key: audioTracks.storageKey });
   await storage.delete(stale.map(r => r.key));
-  let orphans = 0; const batch: string[] = [];
-  const sweep = async () => {
-    const known = new Set((await db.select({ k: audioTracks.storageKey }).from(audioTracks).where(inArray(audioTracks.storageKey, batch))).map(r => r.k));
-    const gone = batch.filter(k => !known.has(k)); await storage.delete(gone); orphans += gone.length; batch.length = 0;
-  };
-  for await (const k of storage.list('audio/')) { batch.push(k); if (batch.length === 500) await sweep(); }
-  if (batch.length) await sweep();
+  const orphans = await sweepOrphans(storage, 'audio/', async b => (await db.select({ k: audioTracks.storageKey }).from(audioTracks).where(inArray(audioTracks.storageKey, b))).map(r => r.k));
   return { pending: stale.length, orphans };
 }
 
@@ -76,7 +64,7 @@ export function audioRoutes(app: App) {
     const tooBig = trackLimitError(b.bytes, b.durationMs);
     if (tooBig) throw httpError(413, 'track_too_large', tooBig);
     const r = await tx(async t => {
-      await t.execute(sql`select 1 from ${users} where id = ${userId} for update`); // one upload per owner at a time: parallel ones see each other in the quota
+      await lockOwner(t, userId);
       const [dup] = await t.select().from(audioTracks).where(and(eq(audioTracks.ownerId, userId), eq(audioTracks.sha256, b.sha256)));
       if (dup?.status === 'ready') return { id: dup.id, existing: true as const };
       const quota = quotaError(await usage(t, and(eq(audioTracks.ownerId, userId), dup ? ne(audioTracks.id, dup.id) : undefined)), b.bytes, AUDIO_LIMITS.account);

@@ -1,12 +1,11 @@
 // Logged-in persistence: the server copy (PUT with If-Match) plus a per-user IndexedDB cache (`user:<id>:book:<id>`)
 // that holds unsent edits until the server has them. Images are `asset:<uuid>`: WebP in the bucket, shown by signed URLs.
-import { ASSET_REF, DATA_URL, deepClone, mapStrings, mapTracks, parseDoc, type Doc, type DocStore, type ImageSize, type LikeState, type NormalizedImage, type PutOptions, type TrackRef } from '@bs/shared';
-import { userTracks } from '../core/audio/tracks';
+import { ASSET_REF, DATA_URL, deepClone, mapStrings, parseDoc, type Doc, type DocStore, type ImageSize, type LikeState, type NormalizedImage, type PutOptions, type TrackRef } from '@bs/shared';
 import type { Engine } from '../core/engine';
 import { hex, ImageError, normalizeImage } from '../core/images/normalize';
 import { ApiError, api } from './api';
 import { AssetUrls, type UrlMap } from './assetUrls';
-import { cloudAudio, localSource, putFile, saveCloudGain, saveLocalGain, signedSource } from './audioLibrary';
+import { localSource, putFile, saveCloudGain, saveLocalGain, signedSource } from './audioLibrary';
 import { blobToDataUrl, IndexedDbDocStore, tx } from './IndexedDbDocStore';
 
 interface Cached { doc: Doc; base: number; dirty: boolean }
@@ -168,11 +167,8 @@ export class CloudDocStore implements DocStore {
     mapStrings({ ...src, assets: Object.values(src.assets) }, s => (DATA_URL.test(s) && urls.push(s), s));
     for (const u of urls) if (!ids.has(u)) ids.set(u, await normalizeImage(await fetchBlob(u)).then(n => this.putAsset(n), e => { if (e instanceof ImageError) return ''; throw e; }));
     const ref = (u: string | undefined) => (u && ids.get(u)) ?? '';
-    const doc = parseDoc(mapStrings({ ...src, assets: {} }, s => ASSET_REF.test(s) ? ref(src.assets[s.slice(6)]) : DATA_URL.test(s) ? ref(s) : s));
-    // songs of another account would make every save fail (the server only takes the owner's tracks)
-    await cloudAudio.list().catch(() => undefined);
-    const mine = new Set(userTracks().map(t => t.ref));
-    return mapTracks(doc, r => (r.startsWith('audio:') && !mine.has(r) ? null : r));
+    // another account's songs are dropped by the server on save
+    return parseDoc(mapStrings({ ...src, assets: {} }, s => ASSET_REF.test(s) ? ref(src.assets[s.slice(6)]) : DATA_URL.test(s) ? ref(s) : s));
   }
   /** The account's songs by presigned URL; 'local:' ones still on this device (not moved to the account) play from IndexedDB. */
   async trackSource(ref: TrackRef) { return ref.startsWith('audio:') ? signedSource(`/api/audio/${ref.slice(6)}/url`).catch(() => null) : localSource(ref); }

@@ -5,11 +5,11 @@ export class ApiError extends Error {
 
 /** Response bodies are trusted as typed (our own server); docs still go through parseDoc before the engine sees them. */
 export async function api<T>(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
-  const { body } = init, form = body instanceof FormData;
+  const { body } = init;
   const res = await fetch(path, {
     method: init.method, credentials: 'same-origin',
-    headers: { ...(body !== undefined && !form ? { 'content-type': 'application/json' } : {}), ...init.headers },
-    body: form ? body : body === undefined ? undefined : JSON.stringify(body),
+    headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...init.headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data: unknown = res.status === 204 ? undefined : await res.json().catch(() => undefined);
   if (!res.ok) {

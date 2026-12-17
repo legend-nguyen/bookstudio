@@ -112,15 +112,15 @@ describe('ownership and books', () => {
     for (const req of [{ url: `/api/audio/${id}/url` }, { method: 'PATCH' as const, url: `/api/audio/${id}`, payload: { title: 'x' } }, { method: 'DELETE' as const, url: `/api/audio/${id}` }, { method: 'POST' as const, url: `/api/audio/${id}/complete` }])
       expect((await b.call(req)).statusCode).toBe(404);
     expect((await a.call({ url: `/api/audio/${id}/url` })).json()).toMatchObject({ url: expect.stringContaining('bucket.test'), title: 'Bài hát' });
-    expect((await b.call({ method: 'POST', url: '/api/books', payload: { doc: docWith(`audio:${id}`) } })).json().error.code).toBe('unknown_track');
+    const playlist = async (bookId: string) => (await app.db.select().from(books).where(eq(books.id, bookId)))[0]!.doc.music!.playlist;
+    // another account's or a pending track is dropped, not refused (a refused save would stop saving for good)
+    expect(await playlist(await createBook(b.call, docWith(`audio:${id}`)))).toEqual(['gen:musicbox']);
     const pending = (await start(a.call, mp3(4096, 5))).json().id;
-    expect((await a.call({ method: 'POST', url: '/api/books', payload: { doc: docWith(`audio:${pending}`) } })).statusCode).toBe(400);
-    expect((await a.call({ method: 'POST', url: '/api/books', payload: { doc: docWith(`audio:${id}`) } })).statusCode).toBe(201);
+    expect(await playlist(await createBook(a.call, docWith(`audio:${pending}`)))).toEqual(['gen:musicbox']);
+    expect(await playlist(await createBook(a.call, docWith(`audio:${id}`)))).toEqual(['gen:musicbox', `audio:${id}`]);
     expect((await a.call({ method: 'POST', url: '/api/books', payload: { doc: docWith('local:6f1c1f00-0000-4000-8000-000000000000') } })).statusCode).toBe(201);
     // an import keeps own songs and drops anyone else's
-    const imp = (await b.call({ method: 'POST', url: '/api/import', payload: { doc: docWith(`audio:${id}`) } })).json().id;
-    const [bk] = await app.db.select().from(books).where(eq(books.id, imp));
-    expect(bk!.doc.music!.playlist).toEqual(['gen:musicbox']);
+    expect(await playlist((await b.call({ method: 'POST', url: '/api/import', payload: { doc: docWith(`audio:${id}`) } })).json().id)).toEqual(['gen:musicbox']);
   });
 
   it('PATCH sets and clears rights, gain, title', async () => {
@@ -141,6 +141,12 @@ describe('ownership and books', () => {
     expect(b!.version).toBe(2);
     for (const d of [b!.doc, s!.publishedDoc!]) { expect(JSON.stringify(d)).not.toContain(ref); expect(d.music!.playlist).toEqual(['gen:musicbox']); }
     expect(mem.objects.size).toBe(0);
+    // another device's copy still names the deleted song: saving it (and keeping it as a revision) must not fail
+    expect((await call({ method: 'POST', url: `/api/books/${book}/revisions`, payload: { doc: docWith(ref) } })).statusCode).toBe(201);
+    const put = await call({ method: 'PUT', url: `/api/books/${book}`, headers: { 'if-match': '2' }, payload: { doc: docWith(ref) } });
+    expect(put.statusCode).toBe(200);
+    const [after] = await app.db.select().from(books);
+    expect(after!.doc.music!.playlist).toEqual(['gen:musicbox']);
   });
 });
 

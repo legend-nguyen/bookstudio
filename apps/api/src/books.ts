@@ -22,7 +22,8 @@ const parse = (raw: unknown): Doc => {
   return r.data;
 };
 
-/** A doc as it may be stored: valid, ≤ 2 MB, no data: URLs, and every asset ref is one of the owner's assets (others become an empty frame). */
+/** A doc as it may be stored: valid, ≤ 2 MB, no data: URLs, every asset ref one of the owner's assets (others become an empty frame)
+ *  and every 'audio:' ref one of the owner's ready tracks (others are dropped). */
 async function storableDoc(db: Db, ownerId: string, raw: unknown): Promise<Doc> {
   let doc = parse(raw);
   if (Object.keys(doc.assets).length) throw httpError(400, 'bad_doc', 'doc.assets phải rỗng: ảnh được lưu riêng.');
@@ -35,9 +36,9 @@ async function storableDoc(db: Db, ownerId: string, raw: unknown): Promise<Doc> 
   const known = new Set(valid.length ? (await db.select({ id: assets.id }).from(assets).where(and(eq(assets.ownerId, ownerId), inArray(assets.id, valid)))).map(r => r.id) : []);
   // an image gc'd from "Ảnh của bạn" (or another account's) must not make every later save of this book fail: its bytes are gone anyway
   if (known.size !== ids.length) doc = mapStrings(doc, s => (ASSET_REF.test(s) && !known.has(s.slice(6)) ? '' : s)) as Doc;
-  const tracks = audioIds(doc); // 'local:' refs may stay: a guest book keeps them until its songs are moved to the account
-  if ((await readyTracks(db, ownerId, tracks)).size !== tracks.length) throw httpError(400, 'unknown_track', 'Sách tham chiếu tới bài nhạc không tồn tại.');
-  return doc;
+  // same for songs (deleted, or another account's): a restored revision or another device's copy may still name one.
+  // 'local:' refs stay: a guest book keeps them until its songs are moved to the account
+  return keepTracks(doc, await readyTracks(db, ownerId, audioIds(doc)));
 }
 export const meta = (doc: Doc) => ({ title: doc.cover.title || doc.site.title, themeKey: doc.theme });
 
@@ -164,8 +165,7 @@ export function bookRoutes(app: App) {
 
   /* ---------- import of a guest/legacy export: the browser has already uploaded its images and sends refs only ---------- */
   app.post('/api/import', { ...docLimit, config: { rateLimit: { max: 10, timeWindow: '1 minute' } }, schema: { body: DocBody } }, async (req, reply) => {
-    const userId = req.user!.id, src = parse(req.body.doc);
-    const doc = keepTracks(src, await readyTracks(db, userId, audioIds(src))); // another account's songs are not exported: their refs go
-    return reply.code(201).send(await create(userId, await storableDoc(db, userId, doc), 'import'));
+    const userId = req.user!.id; // another account's songs and images are dropped by storableDoc
+    return reply.code(201).send(await create(userId, await storableDoc(db, userId, req.body.doc), 'import'));
   });
 }

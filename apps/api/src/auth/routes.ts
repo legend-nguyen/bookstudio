@@ -4,9 +4,8 @@ import { z } from 'zod';
 import type { App } from '../app';
 import { httpError } from '../errors';
 import { bookMessages, bookStats, sessions, userLikeSets, users } from '../db/schema';
-import { deleteOwnerImages } from '../assets';
-import { deleteOwnerAudio } from '../audio';
 import { deleteLetters } from '../letters';
+import { deleteUnder } from '../storage';
 import { SESSION_COOKIE, createSession, hashToken, loadSessionUser, setSessionCookie } from './sessions';
 
 /** The part of arctic's `Google` we use — tests inject a fake. */
@@ -88,7 +87,7 @@ export function authRoutes(app: App, google: GoogleClient) {
   // account deletion: FK cascades remove sessions, books, revisions, shares, stats, likes, assets and their blobs, audio_tracks
   app.delete('/api/me', { onRequest: app.requireUser }, async (req, reply) => {
     const id = req.user!.id;
-    if (app.storage) { await deleteOwnerAudio(app.storage, id); await deleteOwnerImages(app.storage, id); } // the bucket first: once the rows are gone nothing names these objects (audio:gc would still find them)
+    if (app.storage) { await deleteUnder(app.storage, `audio/${id}/`); await deleteUnder(app.storage, `images/${id}/`); } // the bucket first: once the rows are gone nothing names these objects (audio:gc would still find them)
     await app.tx(async t => {
       // their likes leave the counters with them; ids of deleted books simply match no row
       await t.update(bookStats).set({ likeCount: sql`greatest(${bookStats.likeCount} - 1, 0)`, updatedAt: sql`now()` })

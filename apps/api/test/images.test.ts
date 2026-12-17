@@ -147,9 +147,9 @@ describe('housekeeping', () => {
     const pending = (await start(u.call, img(3))).json();
     mem.put(pending.fullUrl, img(3).full, 'image/webp');
     const stray = `images/${u.id}/stray/full.webp`;
-    await mem.storage.put(stray, webp(1, 1), 'image/webp');
+    mem.objects.set(stray, { bytes: webp(1, 1), type: 'image/webp', at: Date.now() });
     await createBook(u.call, docWith(used));
-    // under 1 h old: may be a PUT whose row has not committed yet (storeAsset, migrate-to-bucket)
+    // under 1 h old: may be a presigned PUT whose row has not committed yet
     expect(await gcAssets(app.db, mem.storage)).toEqual({ pending: 0, unused: 0, orphans: 0 });
     mem.objects.get(stray)!.at = Date.now() - 2 * 3_600_000;
     expect(await gcAssets(app.db, mem.storage)).toEqual({ pending: 0, unused: 0, orphans: 1 });

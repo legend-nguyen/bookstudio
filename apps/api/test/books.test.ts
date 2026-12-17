@@ -4,7 +4,7 @@ import { ASSET_REF, mapStrings, parseDoc } from '@bs/shared';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { gcAssets } from '../src/assets';
-import { ALL_TABLES, assets, bookRevisions, bookShares, books } from '../src/db/schema';
+import { ALL_TABLES, assets, bookRevisions, bookShares, books, sessions } from '../src/db/schema';
 import { buildApp } from '../src/app';
 import { config, ORIGIN, signIn, truncate, type Caller, type TestApp } from './helpers';
 import { memoryStorage } from './memStorage';
@@ -156,6 +156,9 @@ describe('assets', () => {
     expect((await gcAssets(app.db, null)).unused).toBe(1);
     expect((await app.db.select({ id: assets.id }).from(assets)).map(a => a.id)).toEqual([used]);
     expect((await call({ url: `/api/assets/${unused}` })).statusCode).toBe(404);
+    await app.db.update(sessions).set({ expiresAt: sql`now() - interval '1 second'` });
+    await gcAssets(app.db, null);
+    expect(await app.db.select().from(sessions)).toEqual([]);
   });
 });
 

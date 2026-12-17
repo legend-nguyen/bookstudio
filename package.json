@@ -18,7 +18,6 @@
     "db:migrate:test": "npm run db:migrate:test -w @bs/api",
     "db:check": "npm run db:check -w @bs/api",
     "assets:gc": "npm run assets:gc -w @bs/api",
-    "assets:migrate-to-bucket": "npm run assets:migrate-to-bucket -w @bs/api --",
     "audio:gc": "npm run audio:gc -w @bs/api",
     "storage:cors": "npm run storage:cors -w @bs/api --",
     "stats:maintain": "npm run stats:maintain -w @bs/api",

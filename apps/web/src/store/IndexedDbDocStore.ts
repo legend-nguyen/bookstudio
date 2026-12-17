@@ -19,7 +19,7 @@ export async function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) =>
   const db = await open();
   return new Promise((res, rej) => {
     const t = db.transaction(store, mode), req = fn(t.objectStore(store));
-    t.oncomplete = () => res(req.result); t.onerror = () => rej(t.error ?? new Error('IndexedDB'));
+    t.oncomplete = () => res(req.result); t.onerror = t.onabort = () => rej(t.error ?? new Error('IndexedDB')); // quota errors at commit only fire 'abort'
   });
 }
 export const hasGuestDoc = () => tx<number>('readonly', s => s.count(KEY)).then(n => n > 0);

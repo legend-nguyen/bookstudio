@@ -8,9 +8,9 @@ import { z } from 'zod';
 import type { App } from './app';
 import { notFound, Params, UUID } from './books';
 import type { Db, Tx } from './db';
-import { assets, books, users } from './db/schema';
+import { assets, books, sessions, users } from './db/schema';
 import { httpError } from './errors';
-import { AUDIO_CACHE as IMMUTABLE, type BucketStorage } from './storage';
+import { AUDIO_CACHE as IMMUTABLE, sweepOrphans, type BucketStorage } from './storage';
 
 export const MAX_IMAGE = 15 * 1024 * 1024;
 const SNIFF = 64 * 1024, MAX_EDGE = 1600, WEBP = 'image/webp';
@@ -28,7 +28,7 @@ export function sniffImage(bytes: Uint8Array) {
 const webpSize = (b: Uint8Array) => { try { const m = sniffImage(b); return m.mime === WEBP ? m : null; } catch { return null; } };
 
 /** Parallel uploads of one owner see each other in the quota (row lock on the user, held until the tx ends). */
-const lockOwner = (t: Tx, ownerId: string) => t.execute(sql`select 1 from ${users} where id = ${ownerId} for update`);
+export const lockOwner = (t: Tx, ownerId: string) => t.execute(sql`select 1 from ${users} where id = ${ownerId} for update`);
 /** 413 when `extra` more bytes would pass the owner's quota (full + thumb, pending included; `except` = a row being replaced). */
 async function assertQuota(t: Tx, ownerId: string, quotaMb: number, extra: number, except?: string) {
   const [r] = await t.select({ n: sql<number>`coalesce(sum(${assets.bytes} + coalesce(${assets.thumbBytes}, 0)), 0)`.mapWith(Number) })
@@ -65,13 +65,6 @@ export async function sendAsset(app: App, reply: import('fastify').FastifyReply,
   return reply.redirect((await app.storage.presignGet(size === 'thumb' && a.thumbKey ? a.thumbKey : a.storageKey)).url, 302);
 }
 
-/** Account deletion: the bucket objects first, the rows then go with the user (FK cascade). */
-export async function deleteOwnerImages(storage: BucketStorage, ownerId: string) {
-  const keys: string[] = [];
-  for await (const k of storage.list(`images/${ownerId}/`)) keys.push(k);
-  await storage.delete(keys);
-}
-
 const keysOf = (rows: { k: string | null; t: string | null }[]) => rows.flatMap(r => [r.k, r.t].filter((k): k is string => !!k));
 const ref = (col: string) => sql.raw(`strpos(${col}::text, 'asset:' || a.id::text) > 0`);
 
@@ -106,20 +99,18 @@ export async function gcAssets(db: Db, storage: BucketStorage | null) {
   // books deleted in 'Sách của tôi' go for good (revisions, shares, stats, letters by FK cascade); their images were already
   // dropped by DELETE /api/books/:id, or are swept as unused right below
   await db.delete(books).where(isNotNull(books.deletedAt));
+  await db.delete(sessions).where(lt(sessions.expiresAt, sql`now()`)); // else every sign-in leaves a row forever
   const pending = await db.delete(assets).where(and(eq(assets.status, 'pending'), lt(assets.createdAt, sql`now() - interval '1 hour'`))).returning(cols);
-  const unused = await deleteUnused(db, storage, sql`a.created_at < now() - interval '1 day'`);
+  // 50 owners per statement: one statement would hold every owner's docs as text at once, and a timeout would undo all of it.
+  // shortcut: still reads every image owner's docs each night, fine to a few thousand books; past that, only re-check owners whose books changed since the last run
+  const old = sql`a.created_at < now() - interval '1 day'`, owners = (await db.execute<{ o: string }>(sql`select distinct owner_id o from assets a where a.status = 'ready' and ${old}`)).rows.map(r => r.o);
+  let unused = 0;
+  for (let i = 0; i < owners.length; i += 50) unused += await deleteUnused(db, storage, sql`${old} and a.owner_id in (${sql.join(owners.slice(i, i + 50).map(o => sql`${o}`), sql`, `)})`);
   let orphans = 0;
   if (storage) {
     await storage.delete(keysOf(pending));
-    const batch: string[] = [];
-    const sweep = async () => {
-      const rows = await db.select(cols).from(assets).where(or(inArray(assets.storageKey, batch), inArray(assets.thumbKey, batch)));
-      const known = new Set(keysOf(rows)), gone = batch.filter(k => !known.has(k));
-      await storage.delete(gone); orphans += gone.length; batch.length = 0;
-    };
-    // objects under 1 h old are skipped: storeAsset and assets:migrate-to-bucket PUT before their row commits
-    for await (const k of storage.list('images/', Date.now() - 3_600_000)) { batch.push(k); if (batch.length === 500) await sweep(); }
-    if (batch.length) await sweep();
+    // objects under 1 h old are skipped: a presigned PUT may land before a row that is still being written
+    orphans = await sweepOrphans(storage, 'images/', async b => keysOf(await db.select(cols).from(assets).where(or(inArray(assets.storageKey, b), inArray(assets.thumbKey, b)))), Date.now() - 3_600_000);
   }
   return { pending: pending.length, unused, orphans };
 }

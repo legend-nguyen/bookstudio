@@ -14,8 +14,6 @@ export interface BucketStorage {
   presignPut(key: string, o: { type: string; bytes: number }): Promise<string>;
   /** GET URL signed as of the start of the current UTC hour, valid 2 h: the same URL all hour, so the browser's HTTP cache is reused. */
   presignGet(key: string, now?: number): Promise<{ url: string; expiresAt: Date }>;
-  /** Server-side upload (legacy /api/import of data URLs). */
-  put(key: string, bytes: Uint8Array, type: string): Promise<void>;
   head(key: string): Promise<{ bytes: number; type: string } | null>;
   /** The first `n` bytes (a Range request). */
   read(key: string, n: number): Promise<Uint8Array>;
@@ -44,7 +42,6 @@ export function s3Storage(c: S3Config): BucketStorage {
       const signingDate = new Date(now - (now % HOUR));
       return { url: await getSignedUrl(client, new GetObjectCommand({ Bucket, Key }), { expiresIn: 7200, signingDate }), expiresAt: new Date(+signingDate + 2 * HOUR) };
     },
-    async put(Key, Body, ContentType) { await client.send(new PutObjectCommand({ Bucket, Key, Body, ContentType, CacheControl: AUDIO_CACHE })); },
     async head(Key) {
       try { const r = await client.send(new HeadObjectCommand({ Bucket, Key })); return { bytes: r.ContentLength ?? 0, type: r.ContentType ?? '' }; }
       catch (e) { if (status(e) === 404) return null; throw e; }
@@ -66,4 +63,23 @@ export function s3Storage(c: S3Config): BucketStorage {
       } while (ContinuationToken);
     },
   };
+}
+
+/** Account deletion: every object under `prefix` (before the rows go: then nothing names them any more). */
+export async function deleteUnder(storage: BucketStorage, prefix: string) {
+  const keys: string[] = [];
+  for await (const k of storage.list(prefix)) keys.push(k);
+  await storage.delete(keys);
+}
+
+/** Daily gc: deletes the objects under `prefix` (last modified before `before`) whose key `known` does not return; 500 keys per lookup. */
+export async function sweepOrphans(storage: BucketStorage, prefix: string, known: (keys: string[]) => Promise<(string | null)[]>, before?: number) {
+  let n = 0; const batch: string[] = [];
+  const sweep = async () => {
+    const k = new Set(await known(batch)), gone = batch.filter(x => !k.has(x));
+    await storage.delete(gone); n += gone.length; batch.length = 0;
+  };
+  for await (const k of storage.list(prefix, before)) { batch.push(k); if (batch.length === 500) await sweep(); }
+  if (batch.length) await sweep();
+  return n;
 }

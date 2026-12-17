@@ -9,7 +9,7 @@ open spread 2× — Book.setScale; 2× on every page lagged), the document JSON 
 IndexedDB name/store/key (`pinwheel-book-editor`/`kv`/`doc`) must not change (DB version 2 only added the `audio` store for guest songs, v3 the `assets` store for guest images).
 Uploaded songs: bytes only in the S3-compatible bucket (`S3_*` in .env, presigned URLs from the browser; never in Postgres or the doc JSON), metadata in `audio_tracks`.
 Images (phase 15a): normalized to WebP in the browser (core/images/normalize, ≤1600 px + 320 px thumb), bytes in the bucket under
-`images/<owner>/<id>/{full,thumb}.webp`, metadata in `assets` (status pending→ready, IMAGE_QUOTA_MB); no image bytes in Postgres (15b moved `asset_blobs` to the bucket and dropped it; `npm run assets:migrate-to-bucket`).
+`images/<owner>/<id>/{full,thumb}.webp`, metadata in `assets` (status pending→ready, IMAGE_QUOTA_MB); no image bytes in Postgres (15b moved `asset_blobs` to the bucket and dropped it).
 Guest images live in IndexedDB `assets`; guest docs hold no base64 (old data URLs are migrated on load, same ids).
 
 ## Repo (npm workspaces)
@@ -21,7 +21,7 @@ apps/api/          Fastify + Drizzle + pg on Neon (:3000; Vite proxies /api). bu
 scripts/           repo tooling (dev.mjs; vercel-output.mjs = Vercel deploy: dist/ + the API bundled as one function at /api)
 tests/             vitest (node; canvas via tests/stubCtx.ts)
 ```
-Commands: `npm run dev` (web + api), `npm run db:migrate|db:migrate:test|db:check|db:generate|assets:gc|assets:migrate-to-bucket|audio:gc|storage:cors|stats:maintain`, `npm run build`, `npm run typecheck` (tsc -b over all projects),
+Commands: `npm run dev` (web + api), `npm run db:migrate|db:migrate:test|db:check|db:generate|assets:gc|audio:gc|storage:cors|stats:maintain`, `npm run build`, `npm run typecheck` (tsc -b over all projects),
 `npm test`, `npm run lint`. Dev-only `/#debug-pages` paints every page of the default doc on 2D canvases. `@bs/shared` is consumed as TS source (no build step).
 
 ## Architecture rules
