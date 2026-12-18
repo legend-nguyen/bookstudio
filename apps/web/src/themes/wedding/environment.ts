@@ -4,6 +4,7 @@
 // leaves; falling petals and sparkles as motes.
 import * as THREE from 'three';
 import { seeded } from '@bs/shared';
+import type { QualityLevel } from '@bs/shared';
 import { mkCanvas } from '../../core/canvas';
 import { disposeTree } from '../../core/dispose';
 import type { Environment } from '../types';
@@ -15,7 +16,7 @@ export const STAGE = { x: 4.2, z0: -2.6, z1: 1.3 };
 const TY = -.12, AW = 1.1; // turf level; half-width of the turf steps in front of the aisle
 const STEPS = [[STAGE.z1, 1.65, -.04], [1.65, 2, -.08]] as const; // [z0, z1, top]
 
-export function buildEnvironment(scene: THREE.Scene): Environment {
+export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql: QualityLevel): Environment {
   const rnd = seeded(29), rr = (a: number, b: number) => a + (b - a) * rnd();
   const added: THREE.Object3D[] = [];
   const add = (...o: THREE.Object3D[]) => { scene.add(...o); added.push(...o); };
@@ -37,7 +38,7 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
 
   // turf with blade noise + the stage's soft contact shadow (canvas row = (z + FLOOR/2) * S, as in the other themes)
   const FLOOR = 18, FPX = 2048, S = FPX / FLOOR, px = (v: number) => (v + FLOOR / 2) * S;
-  const [fc, fx] = mkCanvas(FPX, FPX);
+  const [fc, fx] = mkCanvas(ql.tex, ql.tex); fx.scale(ql.tex / FPX, ql.tex / FPX); // drawn in FPX units at the tier's texture size
   fx.fillStyle = '#6E8C5A'; fx.fillRect(0, 0, FPX, FPX);
   for (let i = 0; i < 60000; i++) { fx.fillStyle = `hsla(${rr(78, 105)},${rr(25, 45)}%,${rr(28, 55)}%,${rr(.35, .8)})`; fx.fillRect(rr(0, FPX), rr(0, FPX), rr(.8, 1.6), rr(2, 5)); }
   fx.save(); fx.shadowColor = 'rgba(20,30,15,.55)'; fx.shadowBlur = 30; fx.fillStyle = 'rgba(30,40,25,.35)';

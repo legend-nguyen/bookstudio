@@ -7,7 +7,7 @@ import { ApiError, api } from './api';
 import { tx } from './IndexedDbDocStore';
 
 /** A file checked on this device, ready for either library. */
-export interface Prepared { file: Blob; mime: AudioMime; sha256: string; bytes: number; durationMs: number; title: string; artist: string | null; kind?: AudioKind; peaks?: number[] }
+export interface Prepared { file: Blob; mime: AudioMime; sha256: string; bytes: number; durationMs: number; title: string; artist: string | null; kind?: AudioKind; peaks?: number[]; /** voice: the recorder's rights checkbox */ rightsConfirmed?: boolean }
 export interface Library { cloud: boolean; limits: AudioUsage; list(): Promise<AudioUsage>;
   /** Voice notes (phase 20a), newest first; kept out of the music registry. */
   voices(): Promise<{ clips: UserTrack[]; used: AudioUsage }>; upload(p: Prepared, progress: (f: number) => void, signal: AbortSignal): Promise<TrackRef>;
@@ -36,7 +36,7 @@ export async function prepareAudio(file: File, as: AudioKind = 'music'): Promise
 }
 
 /* ---------- guest: IndexedDB ---------- */
-interface LocalRec { id: string; blob: Blob; mime: AudioMime; title: string; artist: string | null; durationMs: number; gainDb: number | null; sha256: string; bytes: number; kind?: AudioKind; peaks?: number[] }
+interface LocalRec { id: string; blob: Blob; mime: AudioMime; title: string; artist: string | null; durationMs: number; gainDb: number | null; sha256: string; bytes: number; kind?: AudioKind; peaks?: number[]; rightsConfirmed?: boolean }
 const AUDIO = 'audio';
 const recs = () => tx<LocalRec[]>('readonly', s => s.getAll(), AUDIO).catch(() => [] as LocalRec[]);
 const rec = (ref: string) => tx<LocalRec | undefined>('readonly', s => s.get(ref.slice(6)), AUDIO);
@@ -60,7 +60,7 @@ export const localAudio: Library = {
     const q = quotaError(used(rs.filter(r => kindOf(r) === kind)), p.bytes, limitsOf(kind).guest, kind === 'voice' ? 'lời nhắn' : 'bài'); if (q) throw new Error(q);
     if (!rs.length) void navigator.storage?.persist?.().catch(() => false); // ask once: keep the songs when the browser cleans up
     const id = crypto.randomUUID();
-    await put({ id, blob: p.file, mime: p.mime, title: p.title, artist: p.artist, durationMs: p.durationMs, gainDb: null, sha256: p.sha256, bytes: p.bytes, kind, ...(p.peaks ? { peaks: p.peaks } : {}) });
+    await put({ id, blob: p.file, mime: p.mime, title: p.title, artist: p.artist, durationMs: p.durationMs, gainDb: null, sha256: p.sha256, bytes: p.bytes, kind, ...(p.peaks ? { peaks: p.peaks } : {}), rightsConfirmed: !!p.rightsConfirmed });
     return `local:${id}`;
   },
   async patch(ref, o) { const r = await rec(ref); if (r) await put({ ...r, ...(o.title ? { title: o.title } : {}), ...(o.artist !== undefined ? { artist: o.artist || null } : {}) }); },
@@ -94,7 +94,7 @@ export const cloudAudio: Library & { usage(ref: TrackRef): Promise<{ bookId: str
   async list() { const r = await api<{ tracks: UserTrack[]; used: AudioUsage }>('/api/audio'); setUserTracks(r.tracks); return r.used; },
   async voices() { const r = await api<{ tracks: UserTrack[]; used: AudioUsage }>('/api/audio?kind=voice'); return { clips: r.tracks, used: r.used }; },
   async upload(p, progress, signal) {
-    const r = await api<Upload>('/api/audio/uploads', { method: 'POST', body: { sha256: p.sha256, bytes: p.bytes, mime: p.mime, durationMs: p.durationMs, title: p.title, artist: p.artist, kind: p.kind, peaks: p.peaks } });
+    const r = await api<Upload>('/api/audio/uploads', { method: 'POST', body: { sha256: p.sha256, bytes: p.bytes, mime: p.mime, durationMs: p.durationMs, title: p.title, artist: p.artist, kind: p.kind, peaks: p.peaks, rightsConfirmed: p.rightsConfirmed } });
     if (r.existing) { progress(1); return `audio:${r.id}`; }
     try { await putFile(r.uploadUrl!, r.headers!, p.file, progress, signal); }
     catch (e) { void api(`/api/audio/${r.id}`, { method: 'DELETE' }).catch(() => undefined); throw e; } // the pending row would count against the quota for an hour
@@ -129,7 +129,8 @@ export async function moveLocalToCloud(): Promise<Map<TrackRef, TrackRef>> {
   const moved = new Map<TrackRef, TrackRef>(), ctrl = new AbortController();
   for (const r of await recs()) {
     try {
-      moved.set(`local:${r.id}`, await cloudAudio.upload({ file: r.blob, mime: r.mime, sha256: r.sha256, bytes: r.bytes, durationMs: r.durationMs, title: r.title, artist: r.artist, kind: kindOf(r), ...(r.peaks ? { peaks: r.peaks } : {}) }, () => {}, ctrl.signal));
+      moved.set(`local:${r.id}`, await cloudAudio.upload({ file: r.blob, mime: r.mime, sha256: r.sha256, bytes: r.bytes, durationMs: r.durationMs, title: r.title, artist: r.artist, kind: kindOf(r), ...(r.peaks ? { peaks: r.peaks } : {}),
+        rightsConfirmed: kindOf(r) === 'voice' && r.rightsConfirmed !== false }, () => {}, ctrl.signal)); // guest voice notes from before the checkbox: confirmed, as server migration 0011
     } catch (e) { console.warn('[book-studio] bài nhạc chưa đưa lên được, vẫn giữ trên máy này', r.title, e); }
   }
   return moved;

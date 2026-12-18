@@ -39,7 +39,8 @@ export function injectMeta(html: string, p: Preview) {
     m('property', 'og:type', 'website'), m('property', 'og:site_name', 'Xưởng sách'), m('property', 'og:title', p.title), m('property', 'og:description', p.description),
     m('property', 'og:url', p.url), m('property', 'og:image', p.image), m('property', 'og:image:width', 1200), m('property', 'og:image:height', 630),
     m('property', 'og:image:type', JPEG), m('name', 'twitter:card', 'summary_large_image')].join('\n');
-  return html.replace(/<title>[\s\S]*?<\/title>\s*/, '').replace('</head>', `${tags}\n</head>`);
+  // a replacer function: `$'` / `$&` in user text must not expand into the template
+  return html.replace(/<title>[\s\S]*?<\/title>\s*/, '').replace('</head>', () => `${tags}\n</head>`);
 }
 
 /** `site`: the built index.html and og-default.jpg (bundled next to the Vercel function); without them /s/:token is the static SPA. */
@@ -61,15 +62,15 @@ export function previewRoutes(app: App, state: (userId: string, id: string) => P
   if (indexHtml) app.get('/s/:token', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } }, schema: { params: z.object({ token: z.string() }) } }, async (req, reply) => {
     // a database hiccup still serves the app (generic meta): people open these links, not only crawlers
     const s = await openShare(req.params.token).catch((e: unknown) => { req.log.error(e); return null; });
-    return reply.type('text/html; charset=utf-8').header('Cache-Control', 'public, max-age=300').header('X-Robots-Tag', 'noindex')
+    return reply.type('text/html; charset=utf-8').header('Cache-Control', 'public, max-age=300, s-maxage=300').header('X-Robots-Tag', 'noindex')
       .send(injectMeta(indexHtml, preview(origin, req.params.token, s)));
   });
 
   app.get('/og/:file', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } }, schema: { params: z.object({ file: z.string() }) } }, async (req, reply) => {
     const token = /^(.+)\.jpg$/.exec(req.params.file)?.[1] ?? '', s = await openShare(token);
     const bytes = s?.ogKey && app.storage ? await app.storage.read(s.ogKey, MAX_OG).catch((e: unknown) => { req.log.error(e); return null; }) : null;
-    if (bytes?.length) return reply.type(JPEG).header('Cache-Control', 'public, max-age=86400').send(Buffer.from(bytes));
-    reply.header('Cache-Control', 'public, max-age=300'); // a lock may come off later
+    if (bytes?.length) return reply.type(JPEG).header('Cache-Control', 'public, max-age=86400, s-maxage=86400').send(Buffer.from(bytes));
+    reply.header('Cache-Control', 'public, max-age=300, s-maxage=300'); // a lock may come off later
     return site.ogDefault ? reply.type(JPEG).send(Buffer.from(site.ogDefault)) : reply.redirect('/og-default.jpg', 302);
   });
 

@@ -94,6 +94,14 @@ export const bookShares = pgTable('book_shares', {
   updatedAt: tstz('updated_at').notNull().defaultNow(),
 });
 
+/** Wrong share passwords per (book, IP) in the last window: in Postgres so every serverless instance sees the same count. */
+export const shareUnlockFails = pgTable('share_unlock_fails', {
+  bookId: uuid('book_id').notNull().references(() => books.id, { onDelete: 'cascade' }),
+  ip: text('ip').notNull(),
+  fails: integer('fails').notNull().default(0),
+  since: tstz('since').notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.bookId, t.ip] })]);
+
 /* Phase 10a likes: a counter per book and one array per account — never a row per like.
  * Phase 13a letter counters: changed in the same transaction as every letter write (letters.ts); npm run stats:maintain recounts. */
 export const bookStats = pgTable('book_stats', {
@@ -193,4 +201,4 @@ export const videoClips = pgTable('video_clips', {
 ]);
 
 /** Every table, children first — used by tests to TRUNCATE. */
-export const ALL_TABLES = ['video_clips', 'audio_tracks', 'book_messages', 'user_blocks', 'book_stats', 'user_like_sets', 'book_shares', 'assets', 'book_revisions', 'books', 'sessions', 'users'] as const;
+export const ALL_TABLES = ['video_clips', 'audio_tracks', 'book_messages', 'user_blocks', 'book_stats', 'user_like_sets', 'share_unlock_fails', 'book_shares', 'assets', 'book_revisions', 'books', 'sessions', 'users'] as const;

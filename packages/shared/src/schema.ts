@@ -25,8 +25,8 @@ export const ElementSchema = z.discriminatedUnion('type', [
   z.object({ ...base, ...text, type: z.literal('bubble'), text: str, bg: str, fg: str, tail: z.enum(['left', 'right', 'none']).default('left'), italic: z.boolean().optional(), lh: num.optional(), msgRef: str.optional() }),
   z.object({ ...base, type: z.literal('shape'), kind: z.enum(['rect', 'circle', 'blob']).default('rect'), fill: str.default('transparent'), radius: num.default(0), stroke: str.default('#000'), strokeW: num.default(0) }),
   z.object({ ...base, type: z.literal('toc'), font: font.default('display'), size: num, color: str, accent: str }),
-  z.object({ ...base, type: z.literal('voice'), src: str.default(''), style: z.enum(['bubble', 'cassette', 'minimal']).catch('bubble'), color: str.default('#F4C84A'), label: str.max(60).optional(),
-    startMs: num.optional(), endMs: num.optional(), peaks: z.array(num).max(64).optional(), durationMs: num.optional(), msgRef: str.optional() }),
+  z.object({ ...base, type: z.literal('voice'), src: str.default(''), style: z.enum(['bubble', 'cassette', 'minimal']).catch('bubble'), color: str.default('#F4C84A'), label: str.transform(s => s.slice(0, 60)).optional(),
+    startMs: num.optional(), endMs: num.optional(), peaks: z.array(num).transform(a => a.slice(0, 64)).optional(), durationMs: num.optional(), msgRef: str.optional() }),
   z.object({ ...base, type: z.literal('video'), src: str.default(''), poster: str.default(''), fit: z.enum(['cover', 'contain']).default('cover'), radius: num.default(16), borderW: num.default(0), borderC: str.default('#ffffff'),
     crop: crop.optional(), autoplay: z.enum(['visible', 'click']).catch('visible'), loop: z.boolean().default(true), caption: str.optional(), durationMs: num.optional() }),
 ]);

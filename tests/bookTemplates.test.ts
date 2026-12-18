@@ -3,10 +3,12 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { parseDoc, type Surface } from '@bs/shared';
 import { BOOK_TEMPLATES, PLACEHOLDER, fill, randomTemplate } from '../apps/web/src/core/bookTemplates';
 import { renderPage } from '../apps/web/src/core/render';
-import { getTheme } from '../apps/web/src/themes';
+import { getTheme, loadAllThemes } from '../apps/web/src/themes';
 import { stubCtx } from './stubCtx';
 
 beforeAll(() => vi.stubGlobal('document', { createElement: () => ({ width: 0, height: 0, getContext: () => stubCtx(), toDataURL: () => '' }) }));
+
+await loadAllThemes(); // getTheme only returns themes already loaded
 
 const FILLED = { name1: 'Hà "Mi"', name2: 'Khoa', date: '2027-03-08', title: 'Sách thử', place: 'Hội An' } as const;
 

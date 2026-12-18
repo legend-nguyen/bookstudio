@@ -12,7 +12,7 @@ import { useAccount } from '../auth';
 import { useDoc, useEngine } from '../engineContext';
 import { useUi } from '../store';
 import { startSlideshow } from '../Slideshow';
-import { bind, clickable, NumberField, SelectField, ToggleField } from './fields';
+import { bind, clickable, NumberField, SelectField, setPath, ToggleField } from './fields';
 
 const label = (t: TrackInfo | null, ref: string) => t ? t.title + (t.artist ? ' — ' + t.artist : '') : `Bài không còn (${ref})`;
 
@@ -33,7 +33,7 @@ export function SoundToolbox() {
   const lib = (ts: TrackInfo[]) => <div className="pagelist">{ts.map(t => <div key={t.ref} className="pg trk"><span>{t.title}{t.artist && <small> — {t.artist}</small>}</span>
     <Preview r={t.ref} />
     <button className="btn" disabled={m.playlist.includes(t.ref)} aria-label={'Thêm vào danh sách: ' + t.title} onClick={() => set([...m.playlist, t.ref])}>＋</button></div>)}</div>;
-  const gens = allTracks().filter(t => t.kind === 'gen').sort((a, b) => +(b.theme === th) - +(a.theme === th)), files = themeTracks(th).filter(t => t.kind === 'file');
+  const gens = allTracks().filter(t => t.kind === 'gen').sort((a, b) => +(b.theme?.key === th.key) - +(a.theme?.key === th.key)), files = themeTracks(th).filter(t => t.kind === 'file');
   return (
     <aside className="panel left" id="left">
       <div className="sec"><h3>🎵 Nhạc nền</h3>
@@ -146,8 +146,9 @@ function MyTracks({ add, inList }: { add: (r: TrackRef) => void; inList: (r: Tra
 
 export function SoundInspector() {
   const engine = useEngine(); useDoc();
-  const pt = engine.music.pageTurn, files = engine.theme.music.tracks, ss = engine.doc.slideshow ??= { ...SLIDESHOW_DEFAULTS };
+  const pt = engine.music.pageTurn, files = engine.theme.music.tracks, ss = engine.doc.slideshow ?? { ...SLIDESHOW_DEFAULTS };
   const onSet = (_k: string, live: boolean) => { if (!live) engine.commit(); };
+  const onSS = (k: string, live: boolean) => { setPath(engine.doc, 'slideshow', ss); onSet(k, live); }; // the doc gets the settings on the first edit, not on render
   return (
     <aside className="panel right" id="right">
       <div className="sec"><h3>📄 Tiếng lật giấy</h3>
@@ -157,10 +158,10 @@ export function SoundInspector() {
         <div className="btns" style={{ marginTop: 6 }}><button className="btn" onClick={() => engine.audio.turn(1, false, true)}>▶ Nghe thử</button></div>
       </div>
       <div className="sec"><h3>▶ Trình chiếu <small>tự lật trang, phát nhạc</small></h3>
-        <NumberField label="Mỗi trang (giây)" b={bind(ss, 'seconds', onSet)} min={2} max={30} def={6} unit=" s" />
-        <SelectField label="Máy quay" b={bind(ss, 'cameraMotion', onSet)} opts={[['gentle', 'Lướt nhẹ'], ['none', 'Đứng yên']]} seg />
-        <ToggleField label="Bắt đầu từ bìa sách" b={bind(ss, 'startFromCover', onSet)} />
-        <ToggleField label="Lặp lại khi hết sách" b={bind(ss, 'loop', onSet)} />
+        <NumberField label="Mỗi trang (giây)" b={bind(ss, 'seconds', onSS)} min={2} max={30} def={6} unit=" s" />
+        <SelectField label="Máy quay" b={bind(ss, 'cameraMotion', onSS)} opts={[['gentle', 'Lướt nhẹ'], ['none', 'Đứng yên']]} seg />
+        <ToggleField label="Bắt đầu từ bìa sách" b={bind(ss, 'startFromCover', onSS)} />
+        <ToggleField label="Lặp lại khi hết sách" b={bind(ss, 'loop', onSS)} />
         <div className="btns" style={{ marginTop: 6 }}><button className="btn" onClick={() => startSlideshow(engine)}>▶ Xem thử</button></div>
         <p className="note">Từng trang có thể đặt thời gian riêng trong tab Trang. Khách bấm “▶ Trình chiếu” hoặc phím P để xem.</p>
       </div>

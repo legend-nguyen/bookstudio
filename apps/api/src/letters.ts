@@ -4,6 +4,7 @@
 import { letterRefs, VOICE_WISH, withoutLetters } from '@bs/shared';
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
+import type { FastifyRequest } from 'fastify';
 import type { App } from './app';
 import { dropClips } from './audio';
 import { notFound, owned, Params, saveDoc, UUID } from './books';
@@ -66,7 +67,6 @@ export const recountLetters = async (db: Db) => (await db.execute(sql`update ${b
 export async function deleteLetters(t: Tx, where: SQL | undefined) {
   const rows = await t.delete(m).where(where).returning({ id: m.id, bookId: m.bookId, readAt: m.readAt, visibility: m.visibility, allowPublic: m.allowPublic, voiceId: m.voiceId });
   await count(t, rows, -1);
-  const keys = await dropClips(t, rows.map(r => r.voiceId));
   for (const [bookId, ids] of groupIds(rows.filter(r => r.allowPublic))) { // only those can be in a book
     const [b] = await t.select({ doc: books.doc, version: books.version }).from(books).where(eq(books.id, bookId)).for('update');
     const doc = b && withoutLetters(b.doc, ids);
@@ -75,6 +75,7 @@ export async function deleteLetters(t: Tx, where: SQL | undefined) {
     const pub = s?.doc && withoutLetters(s.doc, ids);
     if (pub) await t.update(bookShares).set({ publishedDoc: pub }).where(eq(bookShares.bookId, bookId));
   }
+  const keys = await dropClips(t, rows.map(r => r.voiceId)); // after the bubbles left the books: only the sender's other uses keep a clip
   return { count: rows.length, keys };
 }
 
@@ -105,19 +106,17 @@ const paged = <T extends { key: string }>(rows: T[]) => ({
   nextCursor: rows.length > PAGE ? Buffer.from(rows[PAGE - 1]!.key).toString('base64url') : null,
 });
 
-/** Registers the letter routes. `live` = the enabled-share condition from shares.ts. */
-export function letterRoutes(app: App, live: (token: string) => SQL | undefined) {
+/** Registers the letter routes (the /api/s/:token/* ones rely on the share gate's req.share). */
+export function letterRoutes(app: App) {
   const { db, tx } = app;
   const auth = { onRequest: app.requireUser };
   const TokenParams = z.object({ token: z.string() });
 
-  const shared = async (token: string, userId?: string) => {
-    const [b] = await db.select({
-      id: books.id, ownerId: books.ownerId, guestbook: bookShares.guestbookEnabled, autoApprove: bookShares.guestbookAutoApprove,
-      blocked: userId ? sql<boolean>`exists(select 1 from ${userBlocks} where ${userBlocks.ownerId} = ${books.ownerId} and ${userBlocks.blockedId} = ${userId})` : sql<boolean>`false`,
-    }).from(bookShares).innerJoin(books, eq(books.id, bookShares.bookId)).where(live(token));
-    if (!b) throw notFound();
-    return b;
+  /** The share the gate resolved; `blocked` only costs a query when asked for a sender. */
+  const shared = async (share: FastifyRequest['share'], userId?: string) => {
+    if (!share) throw notFound();
+    const blocked = !!userId && (await db.select({ x: userBlocks.ownerId }).from(userBlocks).where(and(eq(userBlocks.ownerId, share.ownerId), eq(userBlocks.blockedId, userId))).limit(1)).length > 0;
+    return { id: share.bookId, ownerId: share.ownerId, guestbook: share.guestbook, autoApprove: share.autoApprove, blocked };
   };
   const letterId = (s: string) => { if (!LETTER_ID.test(s)) throw notFound(); return Number(s); };
   /** After the commit; a bucket error only leaves orphans for audio:gc. */
@@ -133,7 +132,7 @@ export function letterRoutes(app: App, live: (token: string) => SQL | undefined)
   /* ---------- visitors (share token) ---------- */
   app.get('/api/s/:token/guestbook', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } }, schema: { params: TokenParams, querystring: Query } }, async (req, reply) => {
     reply.header('X-Robots-Tag', 'noindex').header('Cache-Control', 'no-store');
-    const b = await shared(req.params.token);
+    const b = await shared(req.share);
     if (!b.guestbook) return { enabled: false, items: [], nextCursor: null };
     const rows = await db.select({ id: m.id, name: users.name, avatarUrl: users.avatarUrl, body: m.body, createdAt: m.createdAt, voice, key })
       .from(m).innerJoin(users, eq(users.id, m.senderId)).leftJoin(audioTracks, withVoice)
@@ -144,13 +143,13 @@ export function letterRoutes(app: App, live: (token: string) => SQL | undefined)
   // a public letter's voice wish (the share gate has already checked the password and expiry)
   app.get('/api/s/:token/messages/:id/voice-url', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } }, schema: { params: TokenParams.extend({ id: z.string() }) } }, async (req, reply) => {
     reply.header('X-Robots-Tag', 'noindex').header('Cache-Control', 'no-store');
-    const b = await shared(req.params.token), id = letterId(req.params.id);
+    const b = await shared(req.share), id = letterId(req.params.id);
     if (!b.guestbook) throw notFound();
     return voiceUrl(and(eq(m.id, id), eq(m.bookId, b.id), eq(m.visibility, 'public')));
   });
 
   app.post('/api/s/:token/messages', { ...auth, schema: { params: TokenParams } }, async (req, reply) => {
-    const uid = req.user!.id, b = await shared(req.params.token, uid);
+    const uid = req.user!.id, b = await shared(req.share, uid);
     if (b.ownerId === uid) throw httpError(403, 'owner', 'Bạn không thể gửi thư cho sách của chính mình.');
     if (b.blocked) throw httpError(403, 'cannot_send', 'Không gửi được thư tới cuốn sách này.');
     const input = LetterInput.safeParse(req.body);
@@ -186,7 +185,7 @@ export function letterRoutes(app: App, live: (token: string) => SQL | undefined)
   });
 
   app.get('/api/s/:token/messages/mine', { ...auth, schema: { params: TokenParams, querystring: Query } }, async req => {
-    const b = await shared(req.params.token);
+    const b = await shared(req.share);
     return paged(await db.select({ id: m.id, body: m.body, allowPublic: m.allowPublic, visibility: m.visibility, createdAt: m.createdAt, voice, key }).from(m).leftJoin(audioTracks, withVoice)
       .where(and(eq(m.senderId, req.user!.id), eq(m.bookId, b.id), after(req.query.cursor))).orderBy(...order).limit(PAGE + 1));
   });

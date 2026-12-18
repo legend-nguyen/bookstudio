@@ -4,6 +4,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { uid } from '@bs/shared';
 import type { Toy, ToyProps } from '@bs/shared';
 import { mkCanvas } from '../../core/canvas';
+import { shared } from '../../core/dispose';
 import type { ToyDef, ToyField } from '../types';
 import { glow } from '../wedding/toys';
 import { glass } from '../wedding/palette';
@@ -25,6 +26,7 @@ const rb = (w: number, h: number, d: number, x: number, y: number, z: number, co
 const cyl = (r0: number, r1: number, h: number, x: number, y: number, z: number, col: THREE.ColorRepresentation, seg = 16): Part => [new THREE.CylinderGeometry(r0, r1, h, seg).translate(x, y, z), col];
 const ball = (r: number, x: number, y: number, z: number, col: THREE.ColorRepresentation, sc: [number, number, number] | number = 1, seg = 14): Part => [placed(new THREE.SphereGeometry(r, seg, Math.max(6, seg * .7 | 0)), x, y, z, [0, 0, 0], sc), col];
 const unlit = (color: string) => new THREE.MeshBasicMaterial({ color, toneMapped: false });
+const FLAME_GEO = shared(new THREE.ConeGeometry(.012, .045, 8).translate(0, .022, 0)), FLAME_MAT = shared(unlit('#FFD9A0')); // every candle flame
 /** A short text label on a small plane facing +z (gift tag, stocking cuff). */
 const label = (text: string, w: number, h: number, ink: string, bg: string | null) => {
   const [cv, c] = mkCanvas(256, Math.round(256 * h / w)); if (bg) { c.fillStyle = bg; c.fillRect(0, 0, cv.width, cv.height); }
@@ -35,7 +37,7 @@ const label = (text: string, w: number, h: number, ink: string, bg: string | nul
 };
 /** Candle flames that flicker (returns the tick). */
 const flames = (g: THREE.Group, tips: THREE.Vector3[], halo = .25) => {
-  const f = tips.map(p => at(mesh(new THREE.ConeGeometry(.012, .045, 8).translate(0, .022, 0), unlit('#FFD9A0')), p.x, p.y, p.z));
+  const f = tips.map(p => at(mesh(FLAME_GEO, FLAME_MAT), p.x, p.y, p.z));
   const h = tips.map(p => at(glow('#FFC27A', halo, .35), p.x, p.y + .03, p.z)); g.add(...f, ...h);
   return (t: number) => f.forEach((m, i) => { m.scale.y = 1 + Math.sin(t * 9 + i * 3) * .15 + Math.sin(t * 14 + i) * .07; m.rotation.z = Math.sin(t * 5 + i) * .1; h[i]!.material.opacity = .3 + Math.sin(t * 7 + i) * .05; });
 };
@@ -58,7 +60,7 @@ const toys: Record<string, ToyDef> = {
         const bulbs = new THREE.InstancedMesh(new THREE.SphereGeometry(.014, 6, 5), new THREE.MeshBasicMaterial({ toneMapped: false }), n), m = new THREE.Matrix4();
         for (let i = 0; i < n; i++) { const y = .16 + i / n * .6, t = tiers.filter(q => y >= q.y0 && y <= q.y0 + q.h).at(-1) ?? tiers[0]!, r = t.rad * (1 - (y - t.y0) / t.h) + .01, a = i * 2.4;
           bulbs.setMatrixAt(i, m.makeTranslation(Math.cos(a) * r, y, Math.sin(a) * r)); bulbs.setColorAt(i, cols[i % 3 ? 0 : 1 + (i / 3 | 0) % 4]!); }
-        g.add(bulbs); const c = new THREE.Color();
+        g.add(bulbs); const c = new THREE.Color(); g.userData.tickNoShadow = true; // bulbs only change colour
         g.userData.tick = (t: number) => { for (let i = 0; i < n; i++) bulbs.setColorAt(i, c.copy(cols[i % 3 ? 0 : 1 + (i / 3 | 0) % 4]!).multiplyScalar(.4 + .6 * (.5 + .5 * Math.sin(t * (1.2 + i % 5 * .3) + i * 2.1)))); bulbs.instanceColor!.needsUpdate = true; };
       }
       if (num(p.star, 1) >= .5) { const s = new THREE.Shape(); for (let i = 0; i < 10; i++) { const a = Math.PI / 2 + i * Math.PI / 5, k = i % 2 ? .022 : .055; s[i ? 'lineTo' : 'moveTo'](Math.cos(a) * k, Math.sin(a) * k); }
@@ -105,7 +107,7 @@ const toys: Record<string, ToyDef> = {
         seeds.forEach((s, i) => { const r = (R0 - .025) * Math.sqrt(s.r), a = s.a + t * (.2 + swirl * 2.2), lift = swirl * (.5 + .5 * Math.sin(t * 1.3 + i));
           pos.set([Math.cos(a) * r, .085 + (s.y * R0 * 1.4 + .005) * lift, Math.sin(a) * r], i * 3); });
         pg.attributes.position!.needsUpdate = true; };
-      tick(0); g.userData.tick = tick;
+      tick(0); g.userData.tick = tick; g.userData.tickNoShadow = true; // flakes are points
       return g;
     } }),
   gingerbread: toy({ label: 'Nhà bánh gừng', icon: '🏠', props: {}, fields: [],
@@ -128,14 +130,14 @@ const toys: Record<string, ToyDef> = {
       const g = group(mesh(merge([cyl(.13, .13, .012, 0, .006, 0, WN.gold, 24), ...spots.flatMap(([x, z, h]) => [cyl(.03, .03, h, x, .012 + h / 2, z, WN.cream, 14), cyl(.002, .002, .015, x, .012 + h + .007, z, WN.ink, 4)] as Part[]),
         ...[0, 1, 2, 3, 4, 5].map(i => { const a = i * 1.05 + .3; return [placed(new THREE.SphereGeometry(.03, 6, 4), Math.cos(a) * .115, .02, Math.sin(a) * .115, [0, -a, 0], [1, .35, .5]), WN.pine] as Part; }),
         ...[0, 1, 2].map(i => ball(.012, Math.cos(i * 2.1 + 1) * .12, .03, Math.sin(i * 2.1 + 1) * .12, WN.berry, 1, 8))]), vc(.6)));
-      g.userData.tick = flames(g, spots.map(([x, z, h]) => new THREE.Vector3(x, .012 + h + .012, z)));
+      g.userData.tick = flames(g, spots.map(([x, z, h]) => new THREE.Vector3(x, .012 + h + .012, z))); g.userData.tickNoShadow = true;
       return g;
     } }),
   cocoa: toy({ label: 'Đôi cốc ca cao', icon: '☕', props: { c1: WN.berry, c2: WN.cream }, fields: [C('c1', 'Cốc 1'), C('c2', 'Cốc 2')],
     build(p) {
       const g = group(mesh(merge(([[-.075, str(p.c1, WN.berry), -.03], [.075, str(p.c2, WN.cream), .03]] as const).flatMap(([x, col, z]) => [cyl(.055, .05, .12, x, .06, z, col, 24), cyl(.05, .05, .004, x, .108, z, '#5A3424', 24),
         [new THREE.TorusGeometry(.03, .01, 6, 14, Math.PI).rotateZ(-Math.PI / 2).translate(x + .055, .064, z), col] as Part, ...[[-.018, .01], [.016, -.012], [.004, .02]].map(([dx, dz]) => rb(.018, .016, .018, x + dx!, .113, z + dz!, '#FFFDF8', .005))])), vc(.4)));
-      g.userData.tick = steam(g, [[-.075, .12, -.03], [.075, .12, .03]]);
+      g.userData.tick = steam(g, [[-.075, .12, -.03], [.075, .12, .03]]); g.userData.tickNoShadow = true;
       return g;
     } }),
   reindeer: toy({ label: 'Tuần lộc bông', icon: '🦌', props: { color: '#9A6A44' }, fields: [C('color', 'Màu lông')],
@@ -175,8 +177,7 @@ const toys: Record<string, ToyDef> = {
         cyl(.025, .025, .08, 0, .06, 0, WN.cream, 12)]), vc(.45, { metalness: .5 })),
         at(mesh(new THREE.BoxGeometry(w - .004, h - .01, w - .004), glass('#FFF4DC', .18)), 0, h / 2 + .02, 0));
       const tickF = flames(g, [new THREE.Vector3(0, .105, 0)], .2), halo = at(glow('#FFC27A', .9, 0), 0, .12, 0); g.add(halo);
-      const light = at(new THREE.PointLight('#FFB060', 0, 1.6, 2), 0, .13, 0); g.add(light); // shadowless; brightens with room.night
-      g.userData.tick = (t: number) => { tickF(t); const k = .2 + .8 * room.night; halo.material.opacity = .45 * k * (.92 + Math.sin(t * 8) * .08); light.intensity = .8 * k; };
+      g.userData.tickNoShadow = true; g.userData.tick = (t: number) => { tickF(t); const k = .2 + .8 * room.night; halo.material.opacity = .45 * k * (.92 + Math.sin(t * 8) * .08); }; // no PointLight: a light count per toy recompiles every lit material
       return g;
     } }),
   sled: toy({ label: 'Xe trượt tuyết', icon: '🛷', props: { color: WN.berry }, fields: [C('color', 'Màu đường trượt')],

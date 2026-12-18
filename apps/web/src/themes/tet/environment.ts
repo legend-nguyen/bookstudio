@@ -8,6 +8,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { seeded } from '@bs/shared';
+import type { QualityLevel } from '@bs/shared';
 import { mkCanvas } from '../../core/canvas';
 import { disposeTree } from '../../core/dispose';
 import type { Environment } from '../types';
@@ -27,7 +28,7 @@ const lattice = (x: number, w: number, y0: number, y1: number, z: number, frame:
   return out;
 };
 
-export function buildEnvironment(scene: THREE.Scene): Environment {
+export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql: QualityLevel): Environment {
   const rnd = seeded(23), rr = (a: number, b: number) => a + (b - a) * rnd();
   const added: THREE.Object3D[] = [];
   const add = (...o: THREE.Object3D[]) => { scene.add(...o); added.push(...o); };
@@ -36,7 +37,7 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
 
   // floor: gạch tàu (≈45 cm terracotta tiles, grout, worn patches) + the chiếu cói mat painted in
   const FLOOR = 18, FPX = 2048, S = FPX / FLOOR, px = (v: number) => (v + FLOOR / 2) * S, tile = .45 * S;
-  const [fc, fx] = mkCanvas(FPX, FPX); fx.fillStyle = '#7A3A24'; fx.fillRect(0, 0, FPX, FPX);
+  const [fc, fx] = mkCanvas(ql.tex, ql.tex); fx.scale(ql.tex / FPX, ql.tex / FPX); // drawn in FPX units at the tier's texture size fx.fillStyle = '#7A3A24'; fx.fillRect(0, 0, FPX, FPX);
   for (let y = 0; y < FPX; y += tile) for (let x = 0; x < FPX; x += tile) {
     fx.fillStyle = `hsl(${rr(12, 19)},${rr(46, 58)}%,${rr(40, 49)}%)`; fx.fillRect(x + 2, y + 2, tile - 4, tile - 4);
     for (let k = 0; k < 3; k++) { const g = fx.createRadialGradient(x + rr(0, tile), y + rr(0, tile), 0, x + tile / 2, y + tile / 2, tile * rr(.3, .7)); g.addColorStop(0, `rgba(${rnd() < .5 ? '235,170,130' : '90,40,20'},${rr(.05, .16)})`); g.addColorStop(1, 'rgba(0,0,0,0)'); fx.fillStyle = g; fx.fillRect(x + 2, y + 2, tile - 4, tile - 4); }
@@ -97,14 +98,14 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
   sunL.shadow.bias = -0.0003; sunL.shadow.normalBias = 0.015; add(sunL, sunL.target);
 
   // falling petals (motes): instanced, spawned only beside/behind the book, tumbling; frozen when paused
-  const NP = 160, petalGeo = new THREE.CircleGeometry(.022, 7).scale(1, .62, 1);
+  const NP = Math.round(160 * ql.fx), petalGeo = new THREE.CircleGeometry(.022, 7).scale(1, .62, 1);
   const petalMat = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: .7 });
   const petals = new THREE.InstancedMesh(petalGeo, petalMat, NP); petals.frustumCulled = false; petals.raycast = () => {}; add(petals);
-  const spawn = () => { const side = rnd(); return side < .7 ? new THREE.Vector3((rnd() < .5 ? -1 : 1) * rr(2.2, 5.5), 0, rr(-2.8, 2.4)) : new THREE.Vector3(rr(-5, 5), 0, rr(-2.9, -1.6)); };
+  const spawn = (v = new THREE.Vector3()) => { const side = rnd(); return side < .7 ? v.set((rnd() < .5 ? -1 : 1) * rr(2.2, 5.5), 0, rr(-2.8, 2.4)) : v.set(rr(-5, 5), 0, rr(-2.9, -1.6)); };
   const P = Array.from({ length: NP }, () => { const p = spawn(); p.y = rr(0, 3.2); return { p, v: rr(.12, .26), sp: rr(1, 3), ph: rr(0, 6), ax: new THREE.Vector3(rr(-1, 1), rr(-1, 1), rr(-1, 1)).normalize(), s: rr(.7, 1.3), rest: 0 }; });
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), pos = new THREE.Vector3(), petalCols = [new THREE.Color(), new THREE.Color(), new THREE.Color('#FFFFFF')];
-  const placePetals = (t: number) => { P.forEach((f, i) => { q.setFromAxisAngle(f.ax, f.rest ? 1.2 : t * f.sp + f.ph); pos.set(f.p.x + Math.sin(t * .8 + f.ph) * .12 * (f.rest ? 0 : 1), f.p.y, f.p.z + Math.cos(t * .6 + f.ph) * .08 * (f.rest ? 0 : 1));
-    petals.setMatrixAt(i, m4.compose(pos, q, sc.setScalar(f.s))); }); petals.instanceMatrix.needsUpdate = true; };
+  const placePetals = (t: number) => { for (let i = 0; i < NP; i++) { const f = P[i]!; q.setFromAxisAngle(f.ax, f.rest ? 1.2 : t * f.sp + f.ph); pos.set(f.p.x + Math.sin(t * .8 + f.ph) * .12 * (f.rest ? 0 : 1), f.p.y, f.p.z + Math.cos(t * .6 + f.ph) * .08 * (f.rest ? 0 : 1));
+    petals.setMatrixAt(i, m4.compose(pos, q, sc.setScalar(f.s))); } petals.instanceMatrix.needsUpdate = true; };
 
   /* ---------- variant: the big tree + petal colours ---------- */
   let cur: { key: Bloom; g: THREE.Group } | null = null;
@@ -113,7 +114,7 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
     if (cur?.key === k) return;
     if (cur) { scene.remove(cur.g); disposeTree(cur.g); }
     tet.variant = k;
-    const t = blossomTree({ kind: () => k, density: 1.4, envelopes: 14, seed: k === 'mai' ? 7 : 11, pot: k === 'mai' ? TT.jade : '#22508A' });
+    const t = blossomTree({ kind: () => k, density: 1.4 * ql.fx, envelopes: 14, seed: k === 'mai' ? 7 : 11, pot: k === 'mai' ? TT.jade : '#22508A' });
     t.group.position.set(ROOM.tree.x, 0, ROOM.tree.z); t.group.scale.setScalar(2.3); t.group.rotation.y = .6;
     cur = { key: k, g: shadowed(t.group) }; scene.add(cur.g);
     const b = BLOOM[k]; petalCols[0]!.set(b.petal); petalCols[1]!.set(b.deep).lerp(petalCols[0]!, .5);
@@ -136,7 +137,7 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
       petals.visible = motesOn;
       if (paused || !motesOn) return;
       for (const f of P) {
-        if (f.rest) { f.rest -= dt; if (f.rest <= 0) { f.rest = 0; f.p.copy(spawn()); f.p.y = 3.2; } continue; }
+        if (f.rest) { f.rest -= dt; if (f.rest <= 0) { f.rest = 0; spawn(f.p).y = 3.2; } continue; }
         f.p.y -= f.v * Math.min(dt, .1); if (f.p.y <= .01) { f.p.y = .01; f.rest = rr(1.5, 4); } // lies on the tiles a moment, then falls again
       }
       placePetals(elapsed);

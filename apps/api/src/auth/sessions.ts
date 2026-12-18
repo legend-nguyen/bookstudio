@@ -23,7 +23,14 @@ export function setSessionCookie(reply: FastifyReply, secure: boolean, token: st
 export type SessionUser = { id: string; email: string; name: string | null; avatarUrl: string | null };
 
 /** Resolves the cookie to a user (null if missing/unknown/expired); slides expiry when < 15 days remain. */
-export async function loadSessionUser(db: Db, req: FastifyRequest, reply: FastifyReply, secure: boolean): Promise<SessionUser | null> {
+// one lookup per request: requireUser, the share gate's owner check and the like/letter routes all ask
+const seen = new WeakMap<FastifyRequest, Promise<SessionUser | null>>();
+export function loadSessionUser(db: Db, req: FastifyRequest, reply: FastifyReply, secure: boolean): Promise<SessionUser | null> {
+  let p = seen.get(req);
+  if (!p) seen.set(req, p = lookup(db, req, reply, secure));
+  return p;
+}
+async function lookup(db: Db, req: FastifyRequest, reply: FastifyReply, secure: boolean): Promise<SessionUser | null> {
   const token = req.cookies[SESSION_COOKIE];
   if (!token) return null;
   const id = hashToken(token);

@@ -228,11 +228,16 @@ describe('voice notes', () => {
     expect((await start(call, mp3(64, 30), big)).json().error.code).toBe('audio_quota');
   });
 
-  it('play on a share link without a rights checkbox, only while the published copy references them', async () => {
+  it('play on a share link once the recorder\'s checkbox confirmed them, only while the published copy references them', async () => {
     const { call } = await signIn(app, 'a'), id = await upload(call, mp3(4096, 1), VOICE), ref = `audio:${id}`;
     const book = await createBook(call, voiceDoc(ref));
     const token = (await call({ method: 'PUT', url: `/api/books/${book}/share`, payload: { enabled: true } })).json().url.split('/s/')[1];
     const url = () => app.inject({ url: `/api/s/${token}/audio/${id}/url` });
+    // `kind: 'voice'` alone is the client's word: unconfirmed, it stays out of the published copy
+    expect(JSON.stringify((await app.db.select().from(bookShares))[0]!.publishedDoc)).not.toContain(ref);
+    expect((await url()).statusCode).toBe(404);
+    expect((await start(call, mp3(4096, 1), { ...VOICE, rightsConfirmed: true })).json()).toMatchObject({ id, existing: true }); // same bytes, now confirmed
+    await call({ method: 'POST', url: `/api/books/${book}/share/publish` });
     expect(JSON.stringify((await app.db.select().from(bookShares))[0]!.publishedDoc)).toContain(ref);
     expect((await url()).statusCode).toBe(200);
     await call({ method: 'PUT', url: `/api/books/${book}`, payload: { doc: fixture() }, headers: { 'if-match': '1' } });

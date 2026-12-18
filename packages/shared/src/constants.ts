@@ -10,11 +10,15 @@ export const CAMERA_FOV = 35, CAMERA_NEAR = 0.05, CAMERA_FAR = 60;
 export const CAMERA_UP = [0, 0, -1] as const;
 /** Renderer (legacy main.js): ACES filmic exposure; PCF soft shadows on. */
 export const TONE_MAPPING_EXPOSURE = 1.05;
-/** Adaptive quality, stepped down by the render loop while frames are slow (< ~45 fps): `dpr` caps the renderer pixel ratio.
- *  (A split pass — scenery low-res, book full-res — measured no faster: the open book fills ~half the screen and was drawn twice.) */
+/** Adaptive quality, stepped down by the render loop while frames are slow (< ~45 fps): `dpr` caps the renderer pixel ratio,
+ *  `shadow` = shadow map size (applied at once), `tex` = room floor canvas size and `fx` = particle count factor (both read
+ *  when a theme environment is built). (A split pass — scenery low-res, book full-res — measured no faster: the open book
+ *  fills ~half the screen and was drawn twice.) */
 export const QUALITY_LEVELS = [
-  { dpr: 2, label: 'Nét nhất' }, { dpr: 1.5, label: 'Cân bằng' }, { dpr: 1, label: 'Mượt' }, { dpr: .75, label: 'Mượt nhất' },
+  { dpr: 2, shadow: 4096, tex: 2048, fx: 1, label: 'Nét nhất' }, { dpr: 1.5, shadow: 2048, tex: 1024, fx: .75, label: 'Cân bằng' },
+  { dpr: 1, shadow: 2048, tex: 1024, fx: .5, label: 'Mượt' }, { dpr: .75, shadow: 1024, tex: 1024, fx: .35, label: 'Mượt nhất' },
 ] as const;
+export type QualityLevel = (typeof QUALITY_LEVELS)[number];
 /** The visitor's choice, kept per device in localStorage: 'auto' or a QUALITY_LEVELS index; anything else → 'auto'. */
 export type Quality = 'auto' | number;
 export const parseQuality = (s: string | null): Quality => s !== null && /^\d$/.test(s) && +s < QUALITY_LEVELS.length ? +s : 'auto';

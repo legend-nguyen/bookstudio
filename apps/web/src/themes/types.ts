@@ -1,6 +1,6 @@
 // The theme contract (legacy/src/themes/index.js). Everything theme-specific lives in a Theme object.
 import type * as THREE from 'three';
-import type { Doc, FontKey, ToyProps, TrackRef } from '@bs/shared';
+import type { Doc, FontKey, QualityLevel, ToyProps, TrackRef } from '@bs/shared';
 import type { GenTrack } from '../core/audio/synth';
 import type { Ctx2D } from '../core/canvas';
 import type { Template } from '../core/templates';
@@ -17,6 +17,8 @@ export interface Environment {
   floor: THREE.Mesh;
   setSun(az?: number, el?: number, intensity?: number): void;
   update(dt: number, elapsed: number, paused: boolean, motes: boolean): void;
+  /** update() moves shadow-casting objects (while motes are on): the engine then re-renders shadows every few frames. */
+  shadowsMove?: boolean;
   /** Themes with `variants`: show that variant's objects (unknown/absent key = the first). Must only add/remove the
    *  variant-specific objects (disposing what it removes), never rebuild the room; a no-op when already showing it. */
   setVariant?(key: string | undefined): void;
@@ -31,7 +33,8 @@ export interface Spinner { obj: THREE.Object3D; axis: 'x' | 'y' | 'z'; speed: nu
 export interface ToyDef<P extends ToyProps = ToyProps> {
   label: string; icon: string; props: P; fields: ToyField[];
   /** May set group.userData.spinners: Spinner[] for continuous motion, or userData.tick(t: seconds) for scripted paths.
-   *  Method syntax on purpose (bivariant props). */
+   *  A tick is assumed to move shadow casters (shadows re-render every few frames) unless userData.tickNoShadow = true
+   *  (it only recolours / moves unlit or shadowless parts). Method syntax on purpose (bivariant props). */
   build(p: P): THREE.Group;
 }
 export interface BackgroundDef { label: string; draw(c: Ctx2D, w: number, h: number, t: number): void }
@@ -48,7 +51,8 @@ export interface Theme extends ThemeMeta {
   comingSoon?: false;
   palette: Palette; swatches: string[]; ui: ThemeUi;
   camera: { overviewEl: number; openEl: number };
-  buildEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Environment;
+  /** `q`: the quality tier at build time (floor texture size, particle counts); a later tier change applies at the next build. */
+  buildEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer, q: QualityLevel): Environment;
   /** Must include 'paper' and 'endpaper'. */
   backgrounds: Record<string, BackgroundDef>;
   arts: Record<string, ArtDef>;
@@ -66,3 +70,5 @@ export interface Theme extends ThemeMeta {
   variants?: ThemeVariant[];
 }
 export type ComingSoonTheme = ThemeMeta & { comingSoon: true };
+/** The eager part of a theme (pickers, music list); the full Theme loads with themes/index loadTheme. */
+export type ThemeInfo = Pick<Theme, keyof ThemeMeta | 'music' | 'comingSoon'>;

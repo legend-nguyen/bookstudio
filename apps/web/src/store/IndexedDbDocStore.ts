@@ -3,6 +3,7 @@
 // The only module that touches IndexedDB or doc.assets.
 import { DATA_URL, mapStrings, parseDoc, uid, type Doc, type DocStore, type ImageSize, type NormalizedImage, type TrackRef } from '@bs/shared';
 import { normalizeImage } from '../core/images/normalize';
+import { loadTheme } from '../themes';
 import { localSource, saveLocalGain } from './audioLibrary';
 
 // v2 (phase 14b) adds the 'audio' store (guest songs, see audioLibrary), v3 (15a) 'assets' (guest images as WebP blobs);
@@ -98,7 +99,7 @@ export class IndexedDbDocStore implements DocStore {
     return { ...doc, assets };
   }
   // legacy replaced the asset table on import; merging keeps images the current doc still points to
-  async importDoc(json: unknown) { return (await this.absorb(parseDoc(json))).doc; }
+  async importDoc(json: unknown) { const { doc } = await this.absorb(parseDoc(json)); await loadTheme(doc.theme); return doc; } // the editor applies it at once (Engine.applyDoc is sync)
   // guest songs only: an account's 'audio:' refs need the account
   async trackSource(ref: TrackRef) { return ref.startsWith('local:') ? localSource(ref) : null; }
   saveGain(ref: TrackRef, db: number) { if (ref.startsWith('local:')) void saveLocalGain(ref, db).catch(() => undefined); }

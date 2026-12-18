@@ -10,7 +10,7 @@ import { assetIds, assetUrls, sendAsset, SizeQuery } from './assets';
 import { audioIds, keepTracks, readyTracks, shareable, wishClips } from './audio';
 import { meta, notFound, owned, Params, UUID } from './books';
 import type { Tx } from './db';
-import { assets, audioTracks, bookShares, bookStats, books } from './db/schema';
+import { assets, audioTracks, bookShares, bookStats, books, shareUnlockFails } from './db/schema';
 import { loadSessionUser } from './auth/sessions';
 import { httpError } from './errors';
 import { letterRoutes } from './letters';
@@ -21,7 +21,7 @@ import { decodeViewed, encodeUnlock, encodeViewed, hashPassword, takeView, token
 
 declare module 'fastify' {
   /** Set by the share gate on every /api/s/:token/* route (except /unlock). */
-  interface FastifyRequest { share: { bookId: string; ownerId: string } | null }
+  interface FastifyRequest { share: { bookId: string; ownerId: string; guestbook: boolean; autoApprove: boolean } | null }
 }
 
 const TOKEN = /^[\w-]{16,64}$/;
@@ -125,7 +125,7 @@ export function shareRoutes(app: App, site: { indexHtml?: string; ogDefault?: Ui
   async function gate(req: FastifyRequest, reply: FastifyReply, token: string) {
     reply.header('X-Robots-Tag', 'noindex').header('Cache-Control', 'no-store');
     const [s] = await db.select({
-      bookId: books.id, ownerId: books.ownerId, hash: bookShares.passwordHash, version: bookShares.passwordVersion,
+      bookId: books.id, ownerId: books.ownerId, hash: bookShares.passwordHash, version: bookShares.passwordVersion, guestbook: bookShares.guestbookEnabled, autoApprove: bookShares.guestbookAutoApprove,
       expired: sql<boolean>`coalesce(${bookShares.expiresAt} <= now(), false)`,
     }).from(bookShares).innerJoin(books, eq(books.id, bookShares.bookId)).where(live(token));
     if (!s) throw notFound();
@@ -139,23 +139,26 @@ export function shareRoutes(app: App, site: { indexHtml?: string; ogDefault?: Ui
     const token = (req.params as { token: string }).token, s = await gate(req, reply, token);
     if (s.hash && !unlockValid(req.cookies[unlockCookie(token)], secret, token, s.version)
       && (await loadSessionUser(db, req, reply, config.COOKIE_SECURE))?.id !== s.ownerId) throw httpError(401, 'password_required', 'Cần mật khẩu để mở link này.');
-    req.share = { bookId: s.bookId, ownerId: s.ownerId };
+    req.share = { bookId: s.bookId, ownerId: s.ownerId, guestbook: s.guestbook, autoApprove: s.autoApprove }; // routes reuse it instead of looking the token up again
   });
 
-  // shortcut: in-process memory (lost on restart, per instance), like the likes' takeFlip; move to a shared store if the API runs on several instances.
-  const fails = new Map<string, number[]>();
-  const failsOf = (k: string, now = Date.now()) => {
-    if (fails.size > 10_000) for (const [key, v] of fails) if (v.at(-1)! < now - FAIL_WINDOW) fails.delete(key);
-    const v = (fails.get(k) ?? []).filter(t => t > now - FAIL_WINDOW);
-    fails.set(k, v);
-    return v;
-  };
+  // wrong tries per (book, IP) in Postgres, so every serverless instance shares the count; the book, not the token: rotating the link must not reset it
+  // shortcut: a guesser rotating IPs gets 5 tries per IP per window; add a per-book ceiling if that is ever seen.
+  const recent = sql`now() - make_interval(secs => ${FAIL_WINDOW / 1000})`;
+  const failKey = (bookId: string, ip: string) => and(eq(shareUnlockFails.bookId, bookId), eq(shareUnlockFails.ip, ip));
   app.post('/api/s/:token/unlock', { config: publicLimit(30), schema: { params: TokenParams, body: z.object({ password: z.string().max(128) }) } }, async (req, reply) => {
     const { token } = req.params, s = await gate(req, reply, token);
     if (!s.hash) return reply.code(204).send();
-    const tries = failsOf(`${req.ip} ${s.bookId}`); // the book, not the token: rotating the link must not reset the count
-    if (tries.length >= MAX_FAILS) throw httpError(429, 'too_many_attempts', 'Bạn đã nhập sai quá nhiều lần. Hãy thử lại sau 10 phút.');
-    if (!await verifyPassword(s.hash, req.body.password)) { tries.push(Date.now()); throw httpError(401, 'wrong_password', 'Mật khẩu chưa đúng.'); }
+    const [f] = await db.select({ n: shareUnlockFails.fails }).from(shareUnlockFails).where(and(failKey(s.bookId, req.ip), sql`${shareUnlockFails.since} > ${recent}`));
+    if ((f?.n ?? 0) >= MAX_FAILS) throw httpError(429, 'too_many_attempts', 'Bạn đã nhập sai quá nhiều lần. Hãy thử lại sau 10 phút.');
+    if (!await verifyPassword(s.hash, req.body.password)) {
+      // a row older than the window starts over
+      await db.insert(shareUnlockFails).values({ bookId: s.bookId, ip: req.ip, fails: 1 }).onConflictDoUpdate({ target: [shareUnlockFails.bookId, shareUnlockFails.ip],
+        set: { fails: sql`case when ${shareUnlockFails.since} > ${recent} then ${shareUnlockFails.fails} + 1 else 1 end`, since: sql`case when ${shareUnlockFails.since} > ${recent} then ${shareUnlockFails.since} else now() end` } });
+      await db.delete(shareUnlockFails).where(sql`${shareUnlockFails.since} < now() - interval '1 day'`); // keeps the table small; wrong tries only
+      throw httpError(401, 'wrong_password', 'Mật khẩu chưa đúng.');
+    }
+    if (f) await db.delete(shareUnlockFails).where(failKey(s.bookId, req.ip));
     reply.setCookie(unlockCookie(token), encodeUnlock({ tokenHash: tokenHash(token), passwordVersion: s.version, exp: Date.now() + UNLOCK_DAYS * DAY }, secret),
       { path: '/', httpOnly: true, sameSite: 'lax', secure: config.COOKIE_SECURE, maxAge: UNLOCK_DAYS * 86_400 });
     return reply.code(204).send();
@@ -176,7 +179,7 @@ export function shareRoutes(app: App, site: { indexHtml?: string; ogDefault?: Ui
 
   previewRoutes(app, state, site);
   const likes = likeRoutes(app, live);
-  letterRoutes(app, live);
+  letterRoutes(app);
 
   app.get('/api/s/:token', { config: publicLimit(60), schema: { params: TokenParams } }, async (req, reply) => {
     reply.header('X-Robots-Tag', 'noindex').header('Cache-Control', 'no-store');

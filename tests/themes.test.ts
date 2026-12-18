@@ -1,16 +1,15 @@
 // Theme contract, checked for every registered (non coming-soon) theme.
 import * as THREE from 'three';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { parseDoc, type Surface } from '@bs/shared';
+import { QUALITY_LEVELS, parseDoc, type Surface } from '@bs/shared';
 import { newPage } from '../apps/web/src/core/templates';
-import { THEMES } from '../apps/web/src/themes';
-import type { Theme } from '../apps/web/src/themes/types';
+import { getTheme, loadAllThemes } from '../apps/web/src/themes';
 import { stubCtx } from './stubCtx';
 
 // mkCanvas needs document.createElement('canvas') in node
 beforeAll(() => vi.stubGlobal('document', { createElement: () => ({ width: 0, height: 0, getContext: () => stubCtx(), toDataURL: () => '' }) }));
 
-const themes = Object.values(THEMES).filter((t): t is Theme => !t.comingSoon);
+const themes = await loadAllThemes(); // all but playroom are lazy chunks
 
 describe.each(themes.map(t => [t.key, t] as const))('theme %s', (key, th) => {
   const ownAssets = (pg: Surface) => {
@@ -59,14 +58,14 @@ describe.each(themes.map(t => [t.key, t] as const))('theme %s', (key, th) => {
 });
 
 it('sea crab scuttles within its range and raises its claws in the threat window', () => {
-  const crab = (THEMES.sea as Theme).toys.crab!, g = crab.build({ ...crab.props }), tick = g.userData.tick as (t: number) => void;
+  const crab = getTheme('sea').toys.crab!, g = crab.build({ ...crab.props }), tick = g.userData.tick as (t: number) => void;
   const rig = g.children[0]!, arm = rig.children[0]!.children.find(o => o.children.length === 4)!; // torso → first claw arm
   for (let t = 0; t < 16; t += .05) { tick(t); expect(Math.abs(rig.position.x)).toBeLessThanOrEqual(.3 + 1e-9); }
   tick(1); const rest = arm.rotation.x; tick(3.75); expect(arm.rotation.x).toBeLessThan(rest - 1);
 });
 
 it('winter variants swap only their own objects (room kept) and dispose what they remove', () => {
-  const scene = new THREE.Scene(), env = (THEMES.winter as Theme).buildEnvironment(scene, {} as THREE.WebGLRenderer), room = [...scene.children];
+  const scene = new THREE.Scene(), env = getTheme('winter').buildEnvironment(scene, {} as THREE.WebGLRenderer, QUALITY_LEVELS[0]), room = [...scene.children];
   const variant = () => scene.children.filter(o => !room.includes(o));
   env.setVariant!(undefined); const xmas = variant(); expect(xmas).toHaveLength(1);
   let disposed = 0; xmas[0]!.traverse(o => (o as THREE.Mesh).geometry?.addEventListener('dispose', () => disposed++));
@@ -78,7 +77,7 @@ it('winter variants swap only their own objects (room kept) and dispose what the
 });
 
 it('tet variants rebuild only the big tree, the blossom toy follows the variant, petals freeze when paused', () => {
-  const th = THEMES.tet as Theme, scene = new THREE.Scene(), env = th.buildEnvironment(scene, {} as THREE.WebGLRenderer), room = [...scene.children];
+  const th = getTheme('tet'), scene = new THREE.Scene(), env = th.buildEnvironment(scene, {} as THREE.WebGLRenderer, QUALITY_LEVELS[0]), room = [...scene.children];
   const variant = () => scene.children.filter(o => !room.includes(o));
   const toy = th.toys.blossom!.build({ ...th.toys.blossom!.props }), tick = toy.userData.tick as () => void, flowers = toy.children.find(o => o instanceof THREE.InstancedMesh)!;
   const col = () => { const c = new THREE.Color(); flowers.getColorAt(0, c); return c.getHexString(); };

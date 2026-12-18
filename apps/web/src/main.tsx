@@ -5,7 +5,7 @@ import { initAccount, initShared } from './ui/auth';
 import './styles/app.css';
 
 // dev-only route; the import is dead code in production builds
-const DebugPages = import.meta.env.DEV && location.hash === '#debug-pages' ? lazy(() => import('./debug/DebugPages')) : null;
+const DebugPages = import.meta.env.DEV && location.hash === '#debug-pages' ? lazy(() => Promise.all([import('./debug/DebugPages'), import('./themes').then(m => m.loadAllThemes())]).then(([m]) => m)) : null;
 
 const root = document.getElementById('root');
 if (!root) throw new Error('#root missing');

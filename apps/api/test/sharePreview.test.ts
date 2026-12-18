@@ -41,7 +41,7 @@ describe('SPA shell with Open Graph meta', () => {
   it('public share: escaped book meta, the app shell untouched', async () => {
     const { token } = await sharedBook();
     const res = await page(token), html = res.body, m = metas(html);
-    expect([res.statusCode, res.headers['content-type'], res.headers['cache-control']]).toEqual([200, 'text/html; charset=utf-8', 'public, max-age=300']);
+    expect([res.statusCode, res.headers['content-type'], res.headers['cache-control']]).toEqual([200, 'text/html; charset=utf-8', 'public, max-age=300, s-maxage=300']);
     expect(m['og:title']).toBe('Bống &#38; &#34;Bang&#34; &#60;script&#62;alert(1)&#60;/script&#62;');
     expect(html).not.toContain('<script>alert');
     expect(m['og:description']).toBe('Chuyện nhỏ &#60;b&#62;vui&#60;/b&#62;');
@@ -75,6 +75,8 @@ describe('SPA shell with Open Graph meta', () => {
     expect(t.title).toHaveLength(70); expect(t.title.endsWith('…')).toBe(true);
     expect(t.description).toBe(first.replace(/\s+/g, ' ').trim().slice(0, 160));
     expect(injectMeta('<head><title>a</title></head>', { title: '"', description: '', image: '', url: '' })).toContain('<title>&#34;</title>');
+    const h = injectMeta("<head><title>a</title></head><body><div id=\"root\"></div></body>", { title: "Bé $' $& $` yêu", description: '', image: '', url: '' });
+    expect(h.match(/id="root"/g)).toHaveLength(1); expect(h).toContain('<title>Bé $&#39; $&#38; $` yêu</title>');
   });
 });
 
@@ -85,7 +87,7 @@ describe('preview image', () => {
     const st = (await upload()).json();
     expect(st).toMatchObject({ ogHash: H, og: { image: `${ORIGIN}/og/${token}.jpg?v=1`, title: expect.stringContaining('Bống') } });
     const res = await og(token);
-    expect([res.statusCode, res.headers['content-type'], res.headers['cache-control']]).toEqual([200, 'image/jpeg', 'public, max-age=86400']);
+    expect([res.statusCode, res.headers['content-type'], res.headers['cache-control']]).toEqual([200, 'image/jpeg', 'public, max-age=86400, s-maxage=86400']);
     expect(res.rawPayload).toEqual(Buffer.from(JPG));
     expect(metas((await page(token)).body)['og:image']).toBe(`${ORIGIN}/og/${token}.jpg?v=1`);
     await upload(new Uint8Array([...JPG, 9]));
@@ -109,7 +111,7 @@ describe('preview image', () => {
     const { token, put, upload } = await sharedBook();
     await upload(); await put(share);
     const res = await og(token);
-    expect([res.statusCode, res.headers['cache-control']]).toEqual([200, 'public, max-age=300']);
+    expect([res.statusCode, res.headers['cache-control']]).toEqual([200, 'public, max-age=300, s-maxage=300']);
     expect(res.rawPayload).toEqual(Buffer.from(DEFAULT));
     expect((await og('nope')).rawPayload).toEqual(Buffer.from(DEFAULT));
   });

@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { seeded, uid } from '@bs/shared';
-import type { Doc, Toy, ToyProps } from '@bs/shared';
+import type { Doc, QualityLevel, Toy, ToyProps } from '@bs/shared';
 import { mkCanvas, rrect, type Ctx2D } from '../core/canvas';
 import { disposeTree } from '../core/dispose';
 import { newPage, newElement, type ElementKind, type ElementOverrides } from '../core/templates';
@@ -20,7 +20,7 @@ const tex = (cv: HTMLCanvasElement) => { const t = new THREE.CanvasTexture(cv); 
 const paint = (color: THREE.ColorRepresentation, gloss = .45) => new THREE.MeshPhysicalMaterial({ color, roughness: gloss, clearcoat: .5, clearcoatRoughness: .3 });
 
 /* ======================= 3D ENVIRONMENT ======================= */
-function buildEnvironment(scene: THREE.Scene): Environment {
+function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql: QualityLevel): Environment {
   const rnd = seeded(11), rr = (a: number, b: number) => a + (b - a) * rnd();
   const added: THREE.Object3D[] = [];
   const add = (...o: THREE.Object3D[]) => { scene.add(...o); added.push(...o); };
@@ -28,7 +28,7 @@ function buildEnvironment(scene: THREE.Scene): Environment {
 
   // floor: honey pine planks painted in code
   const FLOOR = 18, FPX = 2048, S = FPX / FLOOR;
-  const [fc, fx] = mkCanvas(FPX, FPX);
+  const [fc, fx] = mkCanvas(ql.tex, ql.tex); fx.scale(ql.tex / FPX, ql.tex / FPX); // drawn in FPX units at the tier's texture size
   const pw = 0.62 * S;
   for (let col = 0; col * pw < FPX; col++) {
     const x0 = col * pw; let y = -rr(0, 4) * S;

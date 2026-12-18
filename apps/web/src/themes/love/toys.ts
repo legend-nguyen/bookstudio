@@ -5,6 +5,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { uid } from '@bs/shared';
 import type { Toy, ToyProps } from '@bs/shared';
 import { mkCanvas } from '../../core/canvas';
+import { shared } from '../../core/dispose';
 import type { Spinner, ToyDef, ToyField } from '../types';
 import { glow } from '../wedding/toys';
 import { glass, metal } from '../wedding/palette';
@@ -38,7 +39,8 @@ const steam = (g: THREE.Group, spots: [number, number, number][]) => {
   s.forEach(q => g.add(q.sp));
   return (t: number) => s.forEach((q, i) => { const f = (t * .35 + q.ph) % 1; q.sp.position.set(q.x + Math.sin(t * 1.3 + i) * .012 * f, q.y + f * .2, q.z); q.sp.scale.setScalar(.04 + f * .1); q.sp.material.opacity = .1 * Math.sin(f * Math.PI); });
 };
-const flame = () => mesh(new THREE.ConeGeometry(.012, .045, 8).translate(0, .022, 0), new THREE.MeshBasicMaterial({ color: '#FFD9A0', toneMapped: false }));
+const FLAME_GEO = shared(new THREE.ConeGeometry(.012, .045, 8).translate(0, .022, 0)), FLAME_MAT = shared(new THREE.MeshBasicMaterial({ color: '#FFD9A0', toneMapped: false }));
+const flame = () => mesh(FLAME_GEO, FLAME_MAT); // shared by every candle
 /** Orange-tabby fur: wavy dark bands across v (rings around a pole-aligned sphere), fading out near the poles. */
 const tabby = (fur: string) => {
   const [cv, c] = mkCanvas(128, 256); c.fillStyle = fur; c.fillRect(0, 0, 128, 256); c.strokeStyle = shade(fur, .72); c.lineCap = 'round';

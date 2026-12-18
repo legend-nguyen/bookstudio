@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { uid } from '@bs/shared';
 import type { Toy, ToyProps } from '@bs/shared';
 import { mkCanvas } from '../../core/canvas';
+import { shared } from '../../core/dispose';
 import type { Spinner, ToyDef, ToyField } from '../types';
 import { SCRIPT, W, glass, merge, metal, placed, roseBloom, satin, tex } from './palette';
 
@@ -19,10 +20,11 @@ const str = (v: string | number | undefined, d: string) => (typeof v === 'string
 const vc = (rough = .55, extra: THREE.MeshStandardMaterialParameters = {}) => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: rough, ...extra });
 const mesh = (g: THREE.BufferGeometry, m: THREE.Material) => new THREE.Mesh(g, m);
 /** Additive glow billboard (not pickable: a Sprite raycast would select the toy from far away). */
+let glowTex: THREE.Texture | null = null; // one texture for every glow in every theme; per-sprite materials (opacity animates)
 export function glow(color: string, size: number, opacity = .8) {
-  const [cv, c] = mkCanvas(64, 64), g = c.createRadialGradient(32, 32, 0, 32, 32, 32);
-  g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.25, 'rgba(255,255,255,.45)'); g.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = g; c.fillRect(0, 0, 64, 64);
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex(cv), color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false }));
+  if (!glowTex) { const [cv, c] = mkCanvas(64, 64), g = c.createRadialGradient(32, 32, 0, 32, 32, 32);
+    g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.25, 'rgba(255,255,255,.45)'); g.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = g; c.fillRect(0, 0, 64, 64); glowTex = shared(tex(cv)); }
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false }));
   s.scale.setScalar(size); s.raycast = () => {}; return s;
 }
 /** White-draped round table (top at y = .6) for the tower and the cake. */

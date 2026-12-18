@@ -122,7 +122,7 @@ const toys: Record<string, ToyDef> = {
     fields: [R('flower', 'Loại hoa (0 theo phiên bản · 1 mai · 2 đào)', 0, 2, 1), R('density', 'Độ dày hoa', .3, 1.6, .1), R('envelopes', 'Số bao lì xì', 0, 16, 1)],
     build(p) {
       const f = clampN(p.flower, 0, 0, 2), t = blossomTree({ kind: () => f === 1 ? 'mai' : f === 2 ? 'dao' : tet.variant, density: num(p.density, 1), envelopes: clampN(p.envelopes, 6, 0, 16), seed: 41, pot: TT.jade });
-      t.group.userData.tick = t.recolor; return t.group; // follows the variant (cheap no-op unless it changed)
+      t.group.userData.tick = t.recolor; t.group.userData.tickNoShadow = true; return t.group; // follows the variant (cheap no-op unless it changed)
     } }),
   kumquat: toy({ label: 'Cây quất', icon: '🍊', props: { fruits: 40 }, fields: [R('fruits', 'Số quả', 0, 120, 5)],
     build(p) {
@@ -190,7 +190,7 @@ const toys: Record<string, ToyDef> = {
         [new THREE.LatheGeometry(([[0, 0], [.035, 0], [.055, .02], [.062, .045], [.05, .075], [.028, .085], [0, .085]] as const).map(([x, y]) => new THREE.Vector2(x, y)), 20).translate(-.07, .024, 0), gl],
         tube([V(-.02, .05, 0), V(.005, .065, 0), V(.02, .09, 0)], .007, gl, 8, 5), [new THREE.TorusGeometry(.03, .006, 5, 12, Math.PI).rotateZ(Math.PI / 2).translate(-.13, .065, 0), gl],
         ball(.012, -.07, .114, 0, gl, 1, 8), ...cups.flatMap(([x, z]) => [cyl(.022, .015, .03, x, .039, z, gl, 14), cyl(.019, .019, .002, x, .05, z, '#8A5A1E', 14)])]), vc(.3)));
-      g.userData.tick = steam(g, [[.02, .1, 0], ...cups.slice(0, 2).map(([x, z]) => [x, .055, z] as [number, number, number])]);
+      g.userData.tick = steam(g, [[.02, .1, 0], ...cups.slice(0, 2).map(([x, z]) => [x, .055, z] as [number, number, number])]); g.userData.tickNoShadow = true;
       return g;
     } }),
   mutTray: toy({ label: 'Khay mứt Tết', icon: '🍬', props: { tray: TT.red }, fields: [C('tray', 'Màu khay')],
@@ -212,7 +212,7 @@ const toys: Record<string, ToyDef> = {
       g.add(at(painted(.075, .075, 96, (c, W, H) => brushText(c, 'Phúc', W / 2, H / 2 + 3, W * .86, 60, '#F7D27A', '#5A0E0E'), true), 0, top + .06, .006));
       // paper decoration only: a few soft gold glints twinkle along it (no explosions)
       const glints = Array.from({ length: 4 }, (_, i) => at(glow('#FFE29A', .07, 0), (i % 2 ? .04 : -.04), y0 + (i + .5) * (n * step / 4), .03)); g.add(...glints);
-      g.userData.tick = (t: number) => glints.forEach((s, i) => { s.material.opacity = .9 * Math.max(0, Math.sin(t * 1.7 + i * 2.1)) ** 6; });
+      g.userData.tickNoShadow = true; g.userData.tick = (t: number) => glints.forEach((s, i) => { s.material.opacity = .9 * Math.max(0, Math.sin(t * 1.7 + i * 2.1)) ** 6; });
       return g;
     } }),
   watermelon: toy({ label: 'Dưa hấu khắc chữ', icon: '🍉', props: { text: 'Phúc' }, fields: [X('text', 'Chữ khắc (≤ 6 ký tự)')],

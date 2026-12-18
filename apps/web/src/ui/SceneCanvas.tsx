@@ -7,6 +7,7 @@ import { CloudDocStore } from '../store/CloudDocStore';
 import { IndexedDbDocStore } from '../store/IndexedDbDocStore';
 import { bindEngine, useUi } from './store';
 import { EngineContext } from './engineContext';
+import { loadDocFonts } from './fonts';
 
 const NO_GL = 'Không mở được sách 3D. Hãy tải lại trang; nếu vẫn lỗi, bật “tăng tốc phần cứng” trong trình duyệt hoặc thử trình duyệt khác.';
 // edits are already in IndexedDB (600 ms debounce), so the reload this asks for loses nothing
@@ -22,6 +23,7 @@ export function SceneCanvas({ store, children }: { store: DocStore; children: Re
     // no WebGL (blocked GPU, hardware acceleration off) throws here; without the catch React unmounts everything → blank page
     try { engine = new Engine(ref.current!, store); } catch (e) { console.error('[book-studio] WebGL', e); queueMicrotask(() => setFailed(NO_GL)); return; }
     const unbind = bindEngine(engine), canvas = ref.current!, lost = () => setFailed(GL_LOST);
+    engine.on('docVersion', () => loadDocFonts(engine)); // boot emits it before the first frame
     canvas.addEventListener('webglcontextlost', lost);
     let alive = true;
     engine.boot().then(

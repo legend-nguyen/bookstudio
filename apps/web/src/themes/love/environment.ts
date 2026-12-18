@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { seeded } from '@bs/shared';
+import type { QualityLevel } from '@bs/shared';
 import { mkCanvas } from '../../core/canvas';
 import { disposeTree } from '../../core/dispose';
 import type { Environment } from '../types';
@@ -28,7 +29,7 @@ const leg = (a: THREE.Vector3, b: THREE.Vector3, r: number, col: string): Part =
 const yz = (s: THREE.Shape) => new THREE.ShapeGeometry(s).rotateY(Math.PI / 2);
 const rect = <P extends THREE.Path>(p: P, u0: number, u1: number, y0: number, y1: number): P => { p.moveTo(u0, y0); p.lineTo(u1, y0); p.lineTo(u1, y1); p.lineTo(u0, y1); p.lineTo(u0, y0); return p; };
 
-export function buildEnvironment(scene: THREE.Scene): Environment {
+export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql: QualityLevel): Environment {
   const rnd = seeded(41), rr = (a: number, b: number) => a + (b - a) * rnd();
   const added: THREE.Object3D[] = [];
   const add = (...o: THREE.Object3D[]) => { scene.add(...o); added.push(...o); };
@@ -40,7 +41,7 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
 
   // floor: honey-oak planks along z (grain, tone variation, seams) + the woven jute rug painted in (receives shadows)
   const FLOOR = 18, FPX = 2048, S = FPX / FLOOR, px = (v: number) => (v + FLOOR / 2) * S;
-  const [fc, fx] = mkCanvas(FPX, FPX), pw = .38 * S;
+  const [fc, fx] = mkCanvas(ql.tex, ql.tex), pw = .38 * S; fx.scale(ql.tex / FPX, ql.tex / FPX); // drawn in FPX units at the tier's texture size
   for (let col = 0; col * pw < FPX; col++) {
     const x0 = col * pw; let y = -rr(0, 4) * S;
     while (y < FPX) {

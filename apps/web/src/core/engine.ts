@@ -12,8 +12,7 @@ import { AudioManager, type AudioState } from './audio/AudioManager';
 import { clearImages, fontsReady, isAnimated, onImageLoaded, tocLayout } from './render';
 import { VideoPlayer } from './video/player';
 import { ANIM_LOOP_S, Slideshow, cameraMotion, drift, type SlideState } from './slideshow';
-import { getTheme } from '../themes';
-import { randomTemplate } from './bookTemplates';
+import { getTheme, loadTheme } from '../themes';
 import type { Environment, Theme } from '../themes/types';
 
 export type Mode = 'view' | 'edit';
@@ -81,14 +80,14 @@ export class Engine {
   private zoom = 1; private pts = new Map<number, [number, number]>(); private pinch = 0; // overview zoom: wheel / pinch / + − 0 in view mode
   private siteBack = 0; private siteRev = 0;
   private q = 0; // QUALITY_LEVELS index, raised by the loop on slow GPUs (phones, integrated graphics) unless the visitor picked one
-  private autoQ = true; private qProbe: QualityProbe = null; private qStop = false;
+  private autoQ = true; private shadowTick = 0; private motes = true; private qProbe: QualityProbe = null; private qStop = false;
   private stages = new Map<string, { el: HTMLElement; surf: HTMLElement }>();
 
   constructor(readonly canvas: HTMLCanvasElement, readonly store: DocStore) {
     const renderer = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     renderer.setSize(innerWidth, innerHeight);
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false; // re-rendered only when something moves (see the loop)
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = TONE_MAPPING_EXPOSURE;
 
@@ -120,7 +119,7 @@ export class Engine {
     this.scene.environment = rt.texture; return rt;
   }
   // three re-uploads canvas/image textures after a restore, but render-target contents (the PMREM env map) are gone; the old target's GL objects died with the context
-  private onRestored = () => { this.envRT = this.bakeEnv(); };
+  private onRestored = () => { this.envRT = this.bakeEnv(); this.renderer.shadowMap.needsUpdate = true; };
 
   /** Load (or default) doc → fonts → build → first frame. Resolves after the first frame is rendered. */
   async boot(): Promise<void> {
@@ -129,10 +128,9 @@ export class Engine {
       console.error('[book-studio] Dữ liệu đã lưu không hợp lệ — mở sách mặc định và KHÔNG ghi đè dữ liệu cũ.', e);
       this.readOnly = true;
     }
-    await fontsReady();
+    if (!doc) { const t = (await import('./bookTemplates')).randomTemplate(); doc = parseDoc(t.build(await loadTheme(t.themeKey), {})); }
+    const [theme] = await Promise.all([loadTheme(doc.theme), fontsReady()]); // themes other than playroom are lazy chunks
     if (this.disposed) return;
-    if (!doc) { const t = randomTemplate(); doc = parseDoc(t.build(getTheme(t.themeKey), {})); }
-    const theme = getTheme(doc.theme);
     this.doc = doc;
     this.switchTheme(theme);
     this.applyScene();
@@ -228,7 +226,7 @@ export class Engine {
     }, next.getTime() - now.getTime() + 500);
   }
   rebuildBook() { this.book.build(this.doc, this.theme); this.emit('spread', this.book.spread); }
-  applyScene() { const s = this.doc.scene; this.env?.setVariant?.(s.variant); this.env?.setSun(s.sunAzimuth, s.sunElevation, s.sunIntensity); }
+  applyScene() { const s = this.doc.scene; this.env?.setVariant?.(s.variant); this.env?.setSun(s.sunAzimuth, s.sunElevation, s.sunIntensity); this.renderer.shadowMap.needsUpdate = true; }
   applySite() { this.emit('site', ++this.siteRev); }
   // swap in a whole document (undo / import / reset); uploaded assets stay with the store
   applyDoc(d: DocSnapshot) {
@@ -253,7 +251,7 @@ export class Engine {
   private spreadPages(): [Page | undefined, Page | undefined] { const s = this.book.spread, p = this.doc.pages; return s ? [p[2 * s - 3], p[2 * s - 2]] : [undefined, undefined]; }
   private switchTheme(th: Theme) {
     this.theme = th; this.zoom = 1;
-    this.env?.dispose(); this.env = th.buildEnvironment(this.scene, this.renderer);
+    this.env?.dispose(); this.env = th.buildEnvironment(this.scene, this.renderer, QUALITY_LEVELS[this.q]!); this.applyShadows();
     const ui = th.ui, r = document.documentElement.style;
     r.setProperty('--accent', ui.accent); r.setProperty('--accent-ink', ui.accentInk); r.setProperty('--glass', ui.glass); r.setProperty('--ink', ui.ink);
     r.setProperty('--wood', ui.bg);
@@ -323,8 +321,14 @@ export class Engine {
   }
   private applyQuality(level: number, auto: boolean) {
     this.autoQ = auto; this.q = level;
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY_LEVELS[this.q]!.dpr));
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY_LEVELS[this.q]!.dpr)); this.applyShadows();
     this.emit('quality', { level: this.q, auto: this.autoQ });
+  }
+  /** Shadow map size of the current tier on every shadow-casting light; a resized map is freed so three reallocates it. */
+  private applyShadows() {
+    const n = QUALITY_LEVELS[this.q]!.shadow;
+    this.scene.traverse(o => { if (o instanceof THREE.Light && o.castShadow && o.shadow && o.shadow.mapSize.x !== n) { o.shadow.mapSize.set(n, n); o.shadow.map?.dispose(); o.shadow.map = null; } });
+    this.renderer.shadowMap.needsUpdate = true;
   }
   setUploads(jobs: UploadJob[]) { this.emit('uploads', jobs); }
   /** View mode: show photo or clip `id` large; a running slideshow waits until the lightbox closes. */
@@ -543,15 +547,18 @@ export class Engine {
         }
       }
       if (!this.paused) elapsed += dt;
-      book.update(dt, this.mode === 'edit' && this.tab === 'page');
+      const moved = book.update(dt, this.mode === 'edit' && this.tab === 'page');
       this.cameraTarget();
       const k = 1 - Math.exp(-dt * (this.mode === 'edit' ? 4.5 : 2.4));
       this.camPos.lerp(this.tPos, k); this.camLook.lerp(this.tLook, k);
       camera.position.copy(this.camPos); camera.lookAt(this.camLook); camera.updateMatrixWorld();
       if (this.mode === 'edit' && this.tab === 'page') this.placeStages();
       this.voiceFrame(); this.video.sync(); book.tick(dt, this.paused);
-      this.toys.update(dt, this.paused, this.audio.isPlaying);
-      this.env?.update(dt, elapsed, this.paused, this.doc.scene.motes !== false);
+      const toys = this.toys.update(dt, this.paused, this.audio.isPlaying), motes = this.doc.scene.motes !== false;
+      this.env?.update(dt, elapsed, this.paused, motes);
+      // shortcut: steady animation (spinners, ticks, gulls) re-renders shadows every 3rd frame only; make it every frame if the lag shows
+      if (motes !== this.motes) { this.motes = motes; this.renderer.shadowMap.needsUpdate = true; } // gulls appear / vanish
+      if (moved || toys === 'now' || ((toys === 'anim' || (this.env?.shadowsMove && motes && !this.paused)) && ++this.shadowTick % 3 === 0)) this.renderer.shadowMap.needsUpdate = true;
       this.renderer.render(this.scene, camera);
       if (first) { first = false; onFirstFrame(); }
     });

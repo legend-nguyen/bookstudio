@@ -1,6 +1,7 @@
 // Sea environment: sand beach, shallow animated water at the far edge (−z), sky gradient, high sun with a dappled glint, gulls.
 import * as THREE from 'three';
 import { seeded } from '@bs/shared';
+import type { QualityLevel } from '@bs/shared';
 import { mkCanvas } from '../../core/canvas';
 import { disposeTree } from '../../core/dispose';
 import type { Environment } from '../types';
@@ -9,7 +10,7 @@ import { SEA, tex } from './palette';
 /** z of the waterline; toys stay on the +z side of it (toys.ts). */
 export const SHORE = -2.4;
 
-export function buildEnvironment(scene: THREE.Scene): Environment {
+export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql: QualityLevel): Environment {
   const rnd = seeded(17), rr = (a: number, b: number) => a + (b - a) * rnd();
   const added: THREE.Object3D[] = [];
   const add = (...o: THREE.Object3D[]) => { scene.add(...o); added.push(...o); };
@@ -23,7 +24,7 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
 
   // floor: warm sand painted in code (canvas row = (z + FLOOR/2) * S, same mapping as playroom)
   const FLOOR = 18, FPX = 2048, S = FPX / FLOOR, shoreY = (SHORE + FLOOR / 2) * S;
-  const [fc, fx] = mkCanvas(FPX, FPX);
+  const [fc, fx] = mkCanvas(ql.tex, ql.tex); fx.scale(ql.tex / FPX, ql.tex / FPX); // drawn in FPX units at the tier's texture size
   fx.fillStyle = SEA.sand; fx.fillRect(0, 0, FPX, FPX);
   for (let i = 0; i < 45000; i++) { fx.fillStyle = `hsla(${rr(32, 44)},${rr(45, 70)}%,${rr(62, 90)}%,${rr(.25, .6)})`; fx.fillRect(rr(0, FPX), rr(0, FPX), rr(1, 3.2), rr(1, 3.2)); }
   // wind ripples: dark trough + light crest
@@ -158,19 +159,19 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
       c.mat.opacity = Math.pow(Math.sin(Math.PI * p), .8) * .5;
     });
     glint.rotation.y = t * .05; glintMat.opacity = glintBase * (.8 + .2 * Math.sin(t * 2.3));
-    gulls.forEach(q => {
+    for (const q of gulls) {
       const a = q.ph + t * q.w, vx = -Math.sin(a) * Math.sign(q.w), vz = Math.cos(a) * Math.sign(q.w);
       q.g.position.set(q.cx + Math.cos(a) * q.r, q.cy + Math.sin(t * .7 + q.ph) * .15, q.cz + Math.sin(a) * q.r);
       q.g.rotation.set(0, Math.atan2(-vz, vx), 0); q.g.rotateX(-Math.sign(q.w) * .25);
       const flap = Math.max(0, Math.sin(t * .6 + q.ph)) * Math.sin(t * 9 + q.ph) * .55 + .12;
       q.L.rotation.x = -flap; q.R.rotation.x = flap; // positive flap = tips up (R is mirrored)
-    });
+    }
   };
   pose(0);
   return {
-    floor, setSun,
+    floor, setSun, shadowsMove: true,
     update(_dt, elapsed, paused, motesOn) {
-      gulls.forEach(q => { q.g.visible = motesOn; });
+      for (const q of gulls) q.g.visible = motesOn;
       if (!paused) pose(elapsed);
     },
     dispose() {

@@ -44,6 +44,7 @@ export type AudioMime = keyof typeof AUDIO_EXT;
 export const AUDIO_MIMES = Object.keys(AUDIO_EXT) as AudioMime[];
 export const CONVERT_MSG = 'Hãy đổi sang mp3 trước khi tải lên';
 export const RIGHTS_LABEL = 'Tôi có quyền sử dụng và chia sẻ bản nhạc này';
+export const VOICE_RIGHTS_LABEL = 'Đây là giọng của tôi, hoặc tôi có quyền dùng bản ghi này';
 export const mb = (bytes: number) => Math.round(bytes / MB * 10) / 10;
 
 /** Container from the first bytes, never from the name or Content-Type: ID3 / MPEG frame, ftyp, OggS, EBML. WAV and FLAC

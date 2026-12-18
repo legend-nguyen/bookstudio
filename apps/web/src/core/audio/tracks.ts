@@ -2,12 +2,12 @@
 // device's library (store/audioLibrary fills `setUserTracks`); their bytes are fetched through DocStore.trackSource.
 import { isUpload, type TrackRef, type TrackSource, type UserTrack } from '@bs/shared';
 import { THEMES } from '../../themes';
-import type { Theme, ThemeTrack } from '../../themes/types';
+import type { ThemeInfo, ThemeTrack } from '../../themes/types';
 import type { GenTrack } from './synth';
 
-export type TrackInfo = { ref: TrackRef; title: string; artist: string; theme?: Theme } & ({ kind: 'gen'; make: () => GenTrack } | { kind: 'file'; file: ThemeTrack } | { kind: 'user'; user: UserTrack | null });
+export type TrackInfo = { ref: TrackRef; title: string; artist: string; theme?: ThemeInfo } & ({ kind: 'gen'; make: () => GenTrack } | { kind: 'file'; file: ThemeTrack } | { kind: 'user'; user: UserTrack | null });
 
-export const themeTracks = (th: Theme): TrackInfo[] => [
+export const themeTracks = (th: ThemeInfo): TrackInfo[] => [
   ...th.music.tracks.map(file => ({ ref: `theme:${th.key}/${file.id}` as const, title: file.title, artist: file.artist, theme: th, kind: 'file' as const, file })),
   ...Object.entries(th.music.gen).map(([name, make]) => ({ ref: `gen:${name}` as const, title: `Nhạc tạo tự động · ${th.name}`, artist: '', theme: th, kind: 'gen' as const, make })),
 ];

@@ -2,6 +2,7 @@
 // mountain silhouettes, dappled morning light through the canopy (follows setSun), falling leaves as "motes".
 import * as THREE from 'three';
 import { seeded } from '@bs/shared';
+import type { QualityLevel } from '@bs/shared';
 import { mkCanvas } from '../../core/canvas';
 import { disposeTree } from '../../core/dispose';
 import type { Environment } from '../types';
@@ -10,7 +11,7 @@ import { NAT, tex } from './palette';
 /** River centre line and width (z); land toys stay on the +z side of RIVER + RIVER_W / 2 (toys.ts). */
 export const RIVER = -2.9, RIVER_W = .9;
 
-export function buildEnvironment(scene: THREE.Scene): Environment {
+export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql: QualityLevel): Environment {
   const rnd = seeded(23), rr = (a: number, b: number) => a + (b - a) * rnd();
   const added: THREE.Object3D[] = [];
   const add = (...o: THREE.Object3D[]) => { scene.add(...o); added.push(...o); };
@@ -25,7 +26,7 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
 
   // floor: moss + grass blades + leaf litter painted in code (canvas row = (z + FLOOR/2) * S, same mapping as playroom)
   const FLOOR = 18, FPX = 2048, S = FPX / FLOOR, row = (z: number) => (z + FLOOR / 2) * S;
-  const [fc, fx] = mkCanvas(FPX, FPX);
+  const [fc, fx] = mkCanvas(ql.tex, ql.tex); fx.scale(ql.tex / FPX, ql.tex / FPX); // drawn in FPX units at the tier's texture size
   fx.fillStyle = NAT.moss; fx.fillRect(0, 0, FPX, FPX);
   for (let i = 0; i < 260; i++) { // moss patches
     const x = rr(0, FPX), y = rr(0, FPX), r = rr(30, 120), g = fx.createRadialGradient(x, y, 0, x, y, r);

@@ -2,6 +2,7 @@
 // that holds unsent edits until the server has them. Images are `asset:<uuid>`: WebP in the bucket, shown by signed URLs.
 import { ASSET_REF, DATA_URL, deepClone, mapStrings, parseDoc, type Doc, type DocStore, type ImageSize, type LikeState, type NormalizedImage, type PutOptions, type TrackRef } from '@bs/shared';
 import type { Engine } from '../core/engine';
+import { loadTheme } from '../themes';
 import { hex, ImageError, normalizeImage } from '../core/images/normalize';
 import { ApiError, api } from './api';
 import { AssetUrls, VideoUrls, type UrlMap, type VideoUrlMap } from './assetUrls';
@@ -89,7 +90,7 @@ export class CloudDocStore implements DocStore {
   /** Server copy + counts (load, tab visible again, mailbox opened). */
   refresh = async () => {
     const r = await api<Remote>(`/api/books/${this.bookId}`).catch(() => null); // offline: keep showing the cache
-    if (r) this.got(r);
+    if (r) { this.got(r); await loadTheme(r.doc.theme).catch(() => undefined); } // adopt applies it synchronously
     if (r && r.version > this.base && !this.dirty) this.adopt(r.doc, r.version);
   };
   /** Shows a server copy (newer version, restore, conflict "use server"): no save, pending edits dropped. */
@@ -131,7 +132,7 @@ export class CloudDocStore implements DocStore {
   private async conflict(server: Remote, mine: Doc): Promise<null> {
     const keepMine = await this.ask() === 'local';
     await api(`/api/books/${this.bookId}/revisions`, { method: 'POST', body: { doc: keepMine ? server.doc : mine } });
-    if (keepMine) this.base = server.version; else this.adopt(server.doc, server.version);
+    if (keepMine) this.base = server.version; else { await loadTheme(server.doc.theme); this.adopt(server.doc, server.version); }
     return null;
   }
   private settle(err?: unknown) {
@@ -170,6 +171,7 @@ export class CloudDocStore implements DocStore {
     for (const u of urls) if (!ids.has(u)) ids.set(u, await normalizeImage(await fetchBlob(u)).then(n => this.putAsset(n), e => { if (e instanceof ImageError) return ''; throw e; }));
     const ref = (u: string | undefined) => (u && ids.get(u)) ?? '';
     // another account's songs are dropped by the server on save
+    await loadTheme(src.theme); // the editor applies it at once (Engine.applyDoc is sync)
     return parseDoc(mapStrings({ ...src, assets: {} }, s => ASSET_REF.test(s) ? ref(src.assets[s.slice(6)]) : DATA_URL.test(s) ? ref(s) : s));
   }
   /** The account's songs by presigned URL; 'local:' ones still on this device (not moved to the account) play from IndexedDB. */

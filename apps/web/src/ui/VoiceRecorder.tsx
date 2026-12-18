@@ -1,6 +1,6 @@
 // 🎤 The recorder dialog (phase 20a voice notes, 20b visitors' voice wishes): record (or upload) a clip, preview it, upload it to
 // `lib` as a voice clip and hand back its ref. The meter is drawn from refs, never React state.
-import { mb, trackLimitError, VOICE_LIMITS, type TrackRef } from '@bs/shared';
+import { mb, trackLimitError, VOICE_LIMITS, VOICE_RIGHTS_LABEL, type TrackRef } from '@bs/shared';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { analyse, micError, micUnavailable, MIC_MESSAGES, Recorder, type Take } from '../core/audio/recorder';
 import { fmtMs } from '../core/render';
@@ -18,7 +18,7 @@ export function VoiceRecorder({ title, name, lib, maxMs = VOICE_LIMITS.trackMs, 
 }) {
   const engine = useEngine();
   const [phase, setPhase] = useState<Phase>('idle'), [err, setErr] = useState(() => { const u = micUnavailable(); return u ? MIC_MESSAGES[u] : ''; });
-  const [take, setTake] = useState<(Take & { url: string }) | null>(null), [progress, setProgress] = useState(0);
+  const [take, setTake] = useState<(Take & { url: string }) | null>(null), [progress, setProgress] = useState(0), [mine, setMine] = useState(false);
   const rec = useRef<Recorder | null>(null), cv = useRef<HTMLCanvasElement>(null), left = useRef<HTMLSpanElement>(null), file = useRef<HTMLInputElement>(null), ctrl = useRef(new AbortController());
 
   useEffect(() => { engine.audio.stopVoice(); return () => { rec.current?.close(); ctrl.current.abort(); }; }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -58,13 +58,13 @@ export function VoiceRecorder({ title, name, lib, maxMs = VOICE_LIMITS.trackMs, 
     if (file.current) file.current.value = '';
   };
   const save = async () => {
-    if (!take || !lib) return;
+    if (!take || !lib || !mine) return;
     const big = take.durationMs > maxMs + 500 ? `Bản ghi dài tối đa ${span(maxMs)}.` : trackLimitError(take.blob.size, take.durationMs, 'voice'); // +500: MediaRecorder stops a little late
     if (big) { setErr(big); return; }
     setPhase('saving'); setErr('');
     try {
       const sha256 = hex(await crypto.subtle.digest('SHA-256', await take.blob.arrayBuffer()));
-      const ref = await lib.upload({ file: take.blob, mime: take.mime, sha256, bytes: take.blob.size, durationMs: Math.max(1, Math.min(maxMs, take.durationMs)), title: name, artist: null, kind: 'voice', peaks: take.peaks }, setProgress, ctrl.current.signal);
+      const ref = await lib.upload({ file: take.blob, mime: take.mime, sha256, bytes: take.blob.size, durationMs: Math.max(1, Math.min(maxMs, take.durationMs)), title: name, artist: null, kind: 'voice', peaks: take.peaks, rightsConfirmed: mine }, setProgress, ctrl.current.signal);
       onSaved(ref, take);
     } catch (e) { if (!ctrl.current.signal.aborted) { setErr(e instanceof Error ? e.message : 'Không kết nối được máy chủ, thử lại nhé'); setPhase('review'); } }
   };
@@ -93,11 +93,12 @@ export function VoiceRecorder({ title, name, lib, maxMs = VOICE_LIMITS.trackMs, 
           <audio src={take.url} controls style={{ width: '100%' }} />
           <p className="note">{fmtMs(take.durationMs)} · {mb(take.blob.size)} MB{take.startMs !== undefined && ' · đã cắt khoảng lặng'}</p>
           {phase === 'saving' ? <progress max={1} value={progress} aria-label="Đang lưu bản ghi" style={{ width: '100%' }} />
-            : <div className="btns">
+            : <><label><input type="checkbox" autoFocus={!mine} checked={mine} onChange={e => setMine(e.target.checked)} /> {VOICE_RIGHTS_LABEL}</label>
+            <div className="btns">
               <button className="btn" onClick={() => { setTake(null); setPhase('idle'); }}>🗑 Bỏ</button>
               <button className="btn" onClick={() => { setTake(null); void start(); }}>↺ Ghi lại</button>
-              <button className="btn pri" autoFocus onClick={() => void save()}>✓ Dùng bản này</button>
-            </div>}
+              <button className="btn pri" disabled={!mine} title={!mine ? 'Đánh dấu ô xác nhận trước' : undefined} onClick={() => void save()}>✓ Dùng bản này</button>
+            </div></>}
         </>}
       </Dialog>
     </div>

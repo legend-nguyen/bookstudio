@@ -9,8 +9,9 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { seeded } from '@bs/shared';
+import type { QualityLevel } from '@bs/shared';
 import { mkCanvas } from '../../core/canvas';
-import { disposeTree } from '../../core/dispose';
+import { disposeTree, shared } from '../../core/dispose';
 import type { Environment } from '../types';
 import { glow } from '../wedding/toys';
 import { knit } from './backgrounds';
@@ -28,10 +29,12 @@ const box = (w: number, h: number, d: number, x: number, y: number, z: number, c
 const cyl = (r0: number, r1: number, h: number, x: number, y: number, z: number, col: string, seg = 12): Part => [new THREE.CylinderGeometry(r0, r1, h, seg).translate(x, y, z), col];
 const vc = (rough = .8, extra: THREE.MeshStandardMaterialParameters = {}) => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: rough, ...extra });
 const shadowed = <T extends THREE.Object3D>(o: T) => { o.traverse(c => { c.castShadow = c.receiveShadow = true; }); return o; };
-/** Soft radial dot texture (snowflakes, sparkles, embers). */
-const dotTex = () => { const [cv, c] = mkCanvas(32, 32), g = c.createRadialGradient(16, 16, 0, 16, 16, 16);
+/** Soft radial dot texture (snowflakes, sparkles, embers), made once and shared by every build. */
+let dot: THREE.Texture | undefined;
+const dotTex = () => dot ??= shared(mkDot());
+const mkDot = () => { const [cv, c] = mkCanvas(32, 32), g = c.createRadialGradient(16, 16, 0, 16, 16, 16);
   g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.45, 'rgba(255,255,255,.6)'); g.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = g; c.fillRect(0, 0, 32, 32); return tex(cv); };
-export function buildEnvironment(scene: THREE.Scene): Environment {
+export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql: QualityLevel): Environment {
   const rnd = seeded(22), rr = (a: number, b: number) => a + (b - a) * rnd();
   const added: THREE.Object3D[] = [];
   const add = (...o: THREE.Object3D[]) => { scene.add(...o); added.push(...o); };
@@ -41,7 +44,7 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
 
   // floor: wide oak planks along z + the knitted rug painted in (one texture, receives shadows)
   const FLOOR = 18, FPX = 2048, S = FPX / FLOOR, px = (v: number) => (v + FLOOR / 2) * S;
-  const [fc, fx] = mkCanvas(FPX, FPX), pw = .5 * S;
+  const [fc, fx] = mkCanvas(ql.tex, ql.tex), pw = .5 * S; fx.scale(ql.tex / FPX, ql.tex / FPX); // drawn in FPX units at the tier's texture size
   for (let col = 0; col * pw < FPX; col++) {
     const x0 = col * pw; let y = -rr(0, 4) * S;
     while (y < FPX) {
@@ -103,11 +106,11 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
   add(new THREE.Mesh(new THREE.PlaneGeometry(WW, WHt).translate(WX, (W.y0 + W.y1) / 2, BZ - .05), new THREE.MeshBasicMaterial({ map: tex(gc), transparent: true, depthWrite: false })));
 
   // falling snow beyond the glass: instanced quads, moved on the CPU (frozen when paused)
-  const SNOW = 260, flakes = Array.from({ length: SNOW }, () => ({ x: rr(W.x0 - .8, W.x1 + .8), y: rr(-.6, 3.4), z: rr(BZ - 2.6, BZ - .25), s: rr(.018, .05), v: rr(.22, .5), ph: rr(0, 6) }));
+  const SNOW = Math.round(260 * ql.fx), flakes = Array.from({ length: SNOW }, () => ({ x: rr(W.x0 - .8, W.x1 + .8), y: rr(-.6, 3.4), z: rr(BZ - 2.6, BZ - .25), s: rr(.018, .05), v: rr(.22, .5), ph: rr(0, 6) }));
   const snowMat = new THREE.MeshBasicMaterial({ map: dotTex(), transparent: true, depthWrite: false, fog: false });
   const snow = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), snowMat, SNOW); snow.frustumCulled = false; add(snow);
   const m4 = new THREE.Matrix4();
-  const placeSnow = (t: number) => { flakes.forEach((f, i) => snow.setMatrixAt(i, m4.makeScale(f.s, f.s, 1).setPosition(f.x + Math.sin(t * .7 + f.ph) * .08, f.y, f.z))); snow.instanceMatrix.needsUpdate = true; };
+  const placeSnow = (t: number) => { for (let i = 0; i < SNOW; i++) { const f = flakes[i]!; snow.setMatrixAt(i, m4.makeScale(f.s, f.s, 1).setPosition(f.x + Math.sin(t * .7 + f.ph) * .08, f.y, f.z)); } snow.instanceMatrix.needsUpdate = true; };
   placeSnow(0);
 
   // stone fireplace: piers, lintel and chimney breast with planar-mapped stone texture; oak mantel; dark firebox with logs
@@ -152,7 +155,7 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
   sunL.shadow.bias = -0.0003; sunL.shadow.normalBias = 0.015; add(sunL, sunL.target);
 
   // sparkles near the lights (the variant sets their anchors): additive points twinkling through their vertex colours
-  const SPARK = 90, sparkPos = new Float32Array(SPARK * 3), sparkCol = new Float32Array(SPARK * 3), sparkBase: THREE.Vector3[] = [];
+  const SPARK = Math.round(90 * ql.fx), sparkPos = new Float32Array(SPARK * 3), sparkCol = new Float32Array(SPARK * 3), sparkBase: THREE.Vector3[] = [];
   const sparkGeo = new THREE.BufferGeometry(); sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3)); sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkCol, 3));
   const sparks = new THREE.Points(sparkGeo, new THREE.PointsMaterial({ map: dotTex(), size: .045, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
   sparks.frustumCulled = false; add(sparks);
@@ -232,10 +235,10 @@ export function buildEnvironment(scene: THREE.Scene): Environment {
     const halos = [[F.x - .66, mantelY + .3, BZ + .4], [F.x + .66, mantelY + .3, BZ + .36], [F.x - .95, .3, BZ + D + .4]].map(([x, y, z]) => { const s = glow('#FFC88A', .55, .35); s.position.set(x!, y!, z!); g.add(s); return s; });
     anchor(tips, .25);
     accentL.color.set('#FFB060'); accentL.position.set(F.x - .6, mantelY + .4, BZ + .7);
-    const q = new THREE.Quaternion(), sc = new THREE.Vector3();
+    const qt = new THREE.Quaternion(), sc = new THREE.Vector3(), Z = new THREE.Vector3(0, 0, 1);
     const tick = (t: number) => {
-      tips.forEach((p, i) => { const k = 1 + Math.sin(t * 9 + i * 3) * .12 + Math.sin(t * 14.3 + i) * .06; q.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.sin(t * 5 + i) * .08); fl.setMatrixAt(i, m4.compose(p, q, sc.set(1, k, 1))); });
-      fl.instanceMatrix.needsUpdate = true; halos.forEach((h, i) => { h.material.opacity = .3 + Math.sin(t * 7 + i * 2) * .04; });
+      for (let i = 0; i < tips.length; i++) { const k = 1 + Math.sin(t * 9 + i * 3) * .12 + Math.sin(t * 14.3 + i) * .06; qt.setFromAxisAngle(Z, Math.sin(t * 5 + i) * .08); fl.setMatrixAt(i, m4.compose(tips[i]!, qt, sc.set(1, k, 1))); }
+      fl.instanceMatrix.needsUpdate = true; for (let i = 0; i < halos.length; i++) halos[i]!.material.opacity = .3 + Math.sin(t * 7 + i * 2) * .04;
     };
     tick(0);
     return { group: g, tick };

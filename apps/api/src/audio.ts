@@ -1,4 +1,4 @@
-// Phase 14b: the account's uploaded music (and phase 20a voice notes: kind 'voice', own quota, no rights checkbox). Metadata in audio_tracks (Postgres); the bytes in the bucket (storage.ts),
+// Phase 14b: the account's uploaded music (and phase 20a voice notes: kind 'voice', own quota; the recorder's checkbox confirms rights at upload). Metadata in audio_tracks (Postgres); the bytes in the bucket (storage.ts),
 // uploaded and fetched by the browser itself through presigned URLs.
 import { AUDIO_EXT, limitsOf, mapTracks, quotaError, sniffAudio, trackLimitError, trackRefs, trackUsage, type AudioMime, type Doc, type TrackRef } from '@bs/shared';
 import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
@@ -18,8 +18,8 @@ const MIMES = Object.keys(AUDIO_EXT) as [AudioMime, ...AudioMime[]];
 const ref = (id: string): TrackRef => `audio:${id}`;
 type Row = typeof audioTracks.$inferSelect;
 const view = (a: Row) => ({ ref: ref(a.id), id: a.id, title: a.title, artist: a.artist, durationMs: a.durationMs, bytes: a.bytes, gainDb: a.gainDb, rightsConfirmed: !!a.rightsConfirmedAt, status: a.status, kind: a.kind, peaks: a.peaks });
-/** Playable from a share link: music needs the rights checkbox, a voice note is the owner's own recording. */
-export const shareable = () => or(isNotNull(audioTracks.rightsConfirmedAt), eq(audioTracks.kind, 'voice'));
+/** Playable from a share link: rights confirmed (music: the library checkbox; voice: the recorder's, at upload; `kind` is the client's word). */
+export const shareable = () => isNotNull(audioTracks.rightsConfirmedAt);
 
 /** Ids of the doc's 'audio:' refs. */
 export const audioIds = (doc: Doc) => [...trackRefs(doc)].flatMap(r => (r.startsWith('audio:') ? [r.slice(6)] : []));
@@ -32,10 +32,15 @@ export async function readyTracks(db: Db | Tx, owner: string | SQL, ids: string[
     bookId ? or(eq(audioTracks.ownerId, owner), wishClips(bookId)) : eq(audioTracks.ownerId, owner), inArray(audioTracks.id, ids), eq(audioTracks.status, 'ready'), confirmed ? shareable() : undefined));
   return new Set(rows.map(r => r.id));
 }
-/** A voice wish's clip goes with its letter (rows already deleted, so the FK no longer points at it); returns the bucket keys to delete. */
+/** A voice wish's clip goes with its letter (rows already deleted, so the FK no longer points at it), unless the sender also uses it
+ *  in one of their own books (draft or published copy): then it stays in their library. Returns the bucket keys to delete. */
 export async function dropClips(t: Db | Tx, ids: (string | null)[]) {
   const v = ids.filter((i): i is string => !!i);
-  return v.length ? (await t.delete(audioTracks).where(inArray(audioTracks.id, v)).returning({ k: audioTracks.storageKey })).map(r => r.k) : [];
+  if (!v.length) return [];
+  const needle = sql`'"audio:' || ${audioTracks.id}::text || '"'`;
+  const inUse = sql`exists(select 1 from ${books} b left join ${bookShares} s on s.book_id = b.id where b.owner_id = ${audioTracks.ownerId}
+    and (strpos(b.doc::text, ${needle}) > 0 or strpos(coalesce(s.published_doc::text, ''), ${needle}) > 0))`;
+  return (await t.delete(audioTracks).where(and(inArray(audioTracks.id, v), sql`not ${inUse}`)).returning({ k: audioTracks.storageKey })).map(r => r.k);
 }
 /** Letters (and their clips) of books about to be hard-deleted: the FK cascade would leave the senders' clips behind. Returns the bucket keys. */
 export async function dropBookLetters(t: Db | Tx, bookIds: SQL) {
@@ -62,7 +67,7 @@ export async function gcAudio(db: Db, storage: BucketStorage) {
 const title = z.string().trim().min(1).max(120), artist = z.string().trim().max(120).nullish().transform(s => s || null);
 const Kind = z.enum(['music', 'voice']).default('music');
 const UploadBody = z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/), bytes: z.number().int().positive(), mime: z.enum(MIMES), durationMs: z.number().int().positive(), title, artist,
-  kind: Kind, peaks: z.array(z.number().int().min(0).max(1000)).length(64).optional() });
+  kind: Kind, peaks: z.array(z.number().int().min(0).max(1000)).length(64).optional(), rightsConfirmed: z.boolean().optional() });
 const PatchBody = z.object({ title: title.optional(), artist: artist.optional(), gainDb: z.number().min(-24).max(24).nullable().optional(), rightsConfirmed: z.boolean().optional() });
 
 export function audioRoutes(app: App) {
@@ -89,10 +94,13 @@ export function audioRoutes(app: App) {
       await lockOwner(t, userId);
       const [dup] = await t.select().from(audioTracks).where(and(eq(audioTracks.ownerId, userId), eq(audioTracks.sha256, b.sha256)));
       // shortcut: the same bytes uploaded once as music and once as voice share one row (the first kind wins); fine for real recordings
-      if (dup?.status === 'ready') return { id: dup.id, existing: true as const };
+      if (dup?.status === 'ready') {
+        if (b.rightsConfirmed && !dup.rightsConfirmedAt) await t.update(audioTracks).set({ rightsConfirmedAt: sql`now()` }).where(eq(audioTracks.id, dup.id));
+        return { id: dup.id, existing: true as const };
+      }
       const quota = quotaError(await usage(t, and(eq(audioTracks.ownerId, userId), eq(audioTracks.kind, b.kind), dup ? ne(audioTracks.id, dup.id) : undefined)), b.bytes, limitsOf(b.kind).account, b.kind === 'voice' ? 'lời nhắn' : 'bài');
       if (quota) throw httpError(413, 'audio_quota', quota);
-      const row = { mime: b.mime, bytes: b.bytes, durationMs: b.durationMs, title: b.title, artist: b.artist, kind: b.kind, peaks: b.peaks ?? null,
+      const row = { mime: b.mime, bytes: b.bytes, durationMs: b.durationMs, title: b.title, artist: b.artist, kind: b.kind, peaks: b.peaks ?? null, rightsConfirmedAt: b.rightsConfirmed ? sql`now()` : null,
         storageKey: `${b.kind === 'voice' ? 'voice' : 'audio'}/${userId}/${b.sha256}.${AUDIO_EXT[b.mime]}` };
       if (dup) { await t.update(audioTracks).set(row).where(eq(audioTracks.id, dup.id)); return { id: dup.id, key: row.storageKey }; } // an unfinished earlier try
       const [a] = await t.insert(audioTracks).values({ ownerId: userId, sha256: b.sha256, ...row }).returning({ id: audioTracks.id });

@@ -5,11 +5,12 @@ import type { Spinner, Theme } from '../themes/types';
 import { disposeTree } from './dispose';
 
 interface ToyObj { outer: THREE.Group; inner: THREE.Group; hop: number; baseY: number }
+const BOX = new THREE.Box3(), SIZE = new THREE.Vector3();
 
 export class ToyManager {
   root = new THREE.Group(); objs = new Map<string, ToyObj>();
   ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>; ringFor: string | null = null;
-  theme!: Theme; private clock = 0;
+  theme!: Theme; private clock = 0; private changed = true;
   constructor(public scene: THREE.Scene) {
     scene.add(this.root);
     this.ring = new THREE.Mesh(new THREE.RingGeometry(.9, 1, 48).rotateX(-Math.PI / 2),
@@ -24,19 +25,19 @@ export class ToyManager {
   add(t: Toy) {
     const def = this.theme.toys[t.type]; if (!def) return;
     const outer = new THREE.Group(), inner = def.build({ ...def.props, ...t.props });
-    inner.traverse(o => { if ((o as THREE.Mesh).isMesh) o.castShadow = o.receiveShadow = true; });
+    inner.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) { m.receiveShadow = true; m.castShadow = !(m.material as THREE.Material & { isMeshBasicMaterial?: boolean }).isMeshBasicMaterial; } }); // unlit bits (flames, bulbs) cast no shadow
     outer.add(inner); outer.userData = { id: t.id };
     this.root.add(outer); this.objs.set(t.id, { outer, inner, hop: 0, baseY: 0 }); this.sync(t);
   }
   sync(t: Toy) {
     const o = this.objs.get(t.id); if (!o) return;
     o.outer.position.set(t.x, t.y || 0, t.z); o.outer.rotation.y = t.ry || 0; o.outer.scale.setScalar(t.s || 1);
-    o.baseY = t.y || 0;
+    o.baseY = t.y || 0; this.changed = true;
   }
   rebuild(t: Toy) { this.remove(t.id); this.add(t); }
   remove(id: string) {
     const o = this.objs.get(id); if (!o) return;
-    disposeTree(o.outer); this.root.remove(o.outer); this.objs.delete(id);
+    disposeTree(o.outer); this.root.remove(o.outer); this.objs.delete(id); this.changed = true;
   }
   dispose() {
     for (const id of [...this.objs.keys()]) this.remove(id);
@@ -49,20 +50,25 @@ export class ToyManager {
   }
   hop(id: string) { const o = this.objs.get(id); if (o && o.hop <= 0) o.hop = 1; }
   showRing(id: string | null) { this.ringFor = id; this.ring.visible = !!id; }
-  update(dt: number, paused: boolean, music = true) {
+  /** Returns how shadows are affected: 'now' (a toy was added/moved/removed or hops), 'anim' (spinners / ticks keep moving casters), or null. */
+  update(dt: number, paused: boolean, music = true): 'now' | 'anim' | null {
     if (!paused) this.clock += dt;
+    let res: 'now' | 'anim' | null = this.changed ? 'now' : null; this.changed = false;
     for (const u of this.objs.values()) {
-      if (u.hop > 0) { u.hop = Math.max(0, u.hop - dt * 1.7); const s = Math.sin((1 - u.hop) * Math.PI); u.inner.position.y = s * .2; u.inner.rotation.y += dt * 3 * s; }
-      if (!paused) ((u.inner.userData.spinners ?? []) as Spinner[]).forEach(sp => { if (sp.music && !music) return; if (sp.amp) sp.obj.rotation[sp.axis] = Math.sin(this.clock * sp.speed) * sp.amp; else sp.obj.rotation[sp.axis] += sp.speed * dt; });
-      if (!paused) (u.inner.userData.tick as ((t: number) => void) | undefined)?.(this.clock);
+      if (u.hop > 0) { u.hop = Math.max(0, u.hop - dt * 1.7); const s = Math.sin((1 - u.hop) * Math.PI); u.inner.position.y = s * .2; u.inner.rotation.y += dt * 3 * s; res = 'now'; }
+      if (paused) continue;
+      const sps = u.inner.userData.spinners as Spinner[] | undefined, tick = u.inner.userData.tick as ((t: number) => void) | undefined;
+      if (sps) for (const sp of sps) { if (sp.music && !music) continue; if (sp.amp) sp.obj.rotation[sp.axis] = Math.sin(this.clock * sp.speed) * sp.amp; else sp.obj.rotation[sp.axis] += sp.speed * dt; res ??= 'anim'; }
+      if (tick) { tick(this.clock); if (!u.inner.userData.tickNoShadow) res ??= 'anim'; }
     }
     if (this.ringFor) {
       const o = this.objs.get(this.ringFor);
-      if (!o) { this.showRing(null); return; }
-      const box = new THREE.Box3().setFromObject(o.outer), size = box.getSize(new THREE.Vector3());
-      const r = Math.max(size.x, size.z) * .62 + .06;
-      this.ring.position.set((box.min.x + box.max.x) / 2, .004, (box.min.z + box.max.z) / 2); this.ring.scale.setScalar(r);
+      if (!o) { this.showRing(null); return res; }
+      BOX.setFromObject(o.outer).getSize(SIZE);
+      const r = Math.max(SIZE.x, SIZE.z) * .62 + .06;
+      this.ring.position.set((BOX.min.x + BOX.max.x) / 2, .004, (BOX.min.z + BOX.max.z) / 2); this.ring.scale.setScalar(r);
       this.ring.material.opacity = .65 + Math.sin(performance.now() / 180) * .25;
     }
+    return res;
   }
 }

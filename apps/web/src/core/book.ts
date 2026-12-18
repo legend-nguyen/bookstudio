@@ -50,9 +50,9 @@ class Leaf implements Turn {
 export class Book {
   aniso: number; group = new THREE.Group();
   surfaces = new Map<string, PageSurface>(); dirty = new Set<string>(); turns: Turn[] = []; pickables: THREE.Object3D[] = [];
-  spread = 0; tilt = .12;
+  spread = 0; tilt = .12; private moved = true;
   opts: { hint: boolean; skipId: string | null; liftId: string | null } = { hint: true, skipId: null, liftId: null };
-  hovered: string | null = null; playAll = false; playing = new Set<string>(); frameAcc = 0;
+  hovered: string | null = null; playAll = false; playing = new Set<string>(); private want = new Set<string>(); frameAcc = 0;
   /** After a surface is repainted (the video player re-takes its base layer). */
   onPaint: (id: string) => void = () => {};
   /** The surface a clip plays on: kept 1× like animated pages (its texture is re-uploaded at 24 fps). */
@@ -85,7 +85,7 @@ export class Book {
   spreadOfPage(i: number) { return i < 0 ? 0 : i % 2 === 0 ? i / 2 + 1 : (i + 1) / 2 + 1; }
 
   build(doc: Doc, theme: Theme) {
-    this.doc = doc; this.theme = theme;
+    this.doc = doc; this.theme = theme; this.moved = true;
     disposeTree(this.group, false); // surface textures are kept across builds
     this.group.clear(); this.pickables = [];
     const keep = new Set(['cover', 'endpaper', 'endpaperM', ...doc.pages.map(p => p.id)]);
@@ -163,18 +163,17 @@ export class Book {
 
   // hovered / previewed pages play their animations at 30 fps
   tick(dt: number, paused: boolean) {
-    const want = new Set<string>();
+    const want = this.want, vis = this.visibleSurfaces(); want.clear();
     if (!paused) {
-      const ids = this.playAll ? this.visibleSurfaces().map(v => v.id) : this.hovered ? [this.hovered] : [];
-      ids.forEach(id => { if (isAnimated(this.data(id))) want.add(id); });
+      if (this.playAll) { for (const v of vis) if (isAnimated(this.data(v.id))) want.add(v.id); }
+      else if (this.hovered && isAnimated(this.data(this.hovered))) want.add(this.hovered);
     }
     for (const id of this.playing) if (!want.has(id)) { this.playing.delete(id); this.dirty.add(id); }
     for (const id of want) { this.playing.add(id); this.surface(id).t += dt; }
     this.frameAcc += dt;
     if (this.frameAcc > 1 / 30) { this.frameAcc = 0; for (const id of this.playing) this.dirty.add(id); }
     // animating pages (and the page a clip plays on) stay 1×: repainting / uploading 4× the pixels at 30 fps is what lagged
-    const sharp = new Set(this.visibleSurfaces().map(v => v.id));
-    for (const s of this.surfaces.values()) this.setScale(s, sharp.has(s.id) && !this.playing.has(s.id) && s.id !== this.videoSurf ? SHARP : 1);
+    for (const s of this.surfaces.values()) this.setScale(s, vis.some(v => v.id === s.id) && !this.playing.has(s.id) && s.id !== this.videoSurf ? SHARP : 1);
     this.flush();
   }
 
@@ -187,18 +186,19 @@ export class Book {
     this.spread = s; return true;
   }
   isTurning() { return this.turns.some(t => t.tw || (t.theta > 1e-3 && t.theta < Math.PI - 1e-3)); }
+  /** Returns true when the book moved this frame (turn / open / tilt / rebuild): shadows need re-rendering. */
   update(dt: number, flat: boolean) {
-    const now = performance.now() / 1000;
+    const now = performance.now() / 1000; let moved = this.moved; this.moved = false;
     for (const t of this.turns) {
       if (t.tw) { const p = clamp((now - t.tw.start) / t.tw.dur, 0, 1); if (p > 0) { t.theta = lerp(t.tw.from, t.tw.to, ease(p)); t.dirty = true; } if (p >= 1) t.tw = null; }
-      if (t.dirty) { t.update(); t.dirty = false; }
+      if (t.dirty) { t.update(); t.dirty = false; moved = true; }
     }
-    const open = this.turns[0]!.theta / Math.PI;
-    this.tilt += ((flat ? 0 : .12) - this.tilt) * (1 - Math.exp(-dt * 5));
+    const open = this.turns[0]!.theta / Math.PI, tilt0 = this.tilt;
+    this.tilt += ((flat ? 0 : .12) - this.tilt) * (1 - Math.exp(-dt * 5)); if (Math.abs(this.tilt - tilt0) > 1e-5) moved = true;
     this.group.position.x = -CW / 2 * (1 - open) * .98; this.group.rotation.y = this.tilt * (1 - open);
     // closed: spine top sits just under the cover's top face — coplanar faces z-fight (edge flicker)
     this.spine.scale.y = lerp(this.coverP + CT - .002, this.pageTop0, open); this.spine.position.y = this.spine.scale.y / 2;
-    this.group.updateMatrixWorld(true);
+    this.group.updateMatrixWorld(true); return moved;
   }
 
   /* ---- geometry queries ---- */

@@ -21,7 +21,7 @@ afterEach(() => app.close());
 /** A ready clip of the caller: start → PUT → complete. */
 async function clip(call: Caller, o: object = {}) {
   const b = mp3(++seq);
-  const r = await call({ method: 'POST', url: '/api/audio/uploads', payload: { sha256: createHash('sha256').update(b).digest('hex'), bytes: b.length, mime: MP3, durationMs: 20_000, title: 'Lời chúc', kind: 'voice', peaks: PEAKS, ...o } });
+  const r = await call({ method: 'POST', url: '/api/audio/uploads', payload: { sha256: createHash('sha256').update(b).digest('hex'), bytes: b.length, mime: MP3, durationMs: 20_000, title: 'Lời chúc', kind: 'voice', peaks: PEAKS, rightsConfirmed: true, ...o } });
   expect(r.statusCode, r.body).toBe(201);
   mem.put(r.json().uploadUrl, b, MP3);
   expect((await call({ method: 'POST', url: `/api/audio/${r.json().id}/complete` })).statusCode).toBe(200);
@@ -107,6 +107,15 @@ describe('the clip leaves with its letter', () => {
     await wish();
     expect((await owner.call({ method: 'POST', url: '/api/blocks', payload: { userId: u.id, deleteTheirLetters: true } })).statusCode).toBe(204);
     expect(await rows()).toEqual([]); expect(voiceKeys()).toEqual([]);
+  });
+
+  it('a clip the sender also uses in their own book stays in their library when the letter goes', async () => {
+    const { token, owner } = await sharedBook(), u = await signIn(app, 'v'), v = await clip(u.call);
+    const doc = fixture(); doc.pages[0]!.elements.push({ id: 'mine', type: 'voice', x: 0, y: 0, w: 340, h: 96, src: `audio:${v}`, style: 'bubble', color: '#F4C84A' } as never);
+    expect((await u.call({ method: 'POST', url: '/api/books', payload: { doc } })).statusCode).toBe(201);
+    const letter = (await send(u.call, token, { voiceId: v })).json().id as number;
+    expect((await owner.call({ method: 'DELETE', url: `/api/messages/${letter}` })).statusCode).toBe(204);
+    expect(await rows()).toEqual([v]); expect(voiceKeys()).toHaveLength(1);
   });
 
   it('the book going for good (gc, or its owner\'s account) takes the visitors\' clips', async () => {

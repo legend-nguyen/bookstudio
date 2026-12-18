@@ -92,7 +92,9 @@ export function VoiceWish({ src, voice }: { src: string; voice: WishVoice }) {
     if (on) { audio.current?.pause(); return; }
     try {
       if (!audio.current) {
-        const a = audio.current = new Audio((await api<{ url: string }>(src)).url);
+        // created and load()ed inside the tap: iOS then lets it play after the await below (a new Audio() there would be refused)
+        const a = audio.current = new Audio(); a.load();
+        a.src = (await api<{ url: string }>(src)).url;
         a.ontimeupdate = () => box.current?.style.setProperty('--p', String(a.currentTime / (a.duration || voice.durationMs / 1000)));
         a.onplay = () => setOn(true); a.onpause = () => setOn(false);
         a.onended = () => { setOn(false); box.current?.style.setProperty('--p', '0'); };

@@ -1,7 +1,7 @@
 // 🌐 Website & chủ đề tab panels (legacy renderLeft 'site' / rSite): themes, cover colours, data; hero, CTA and chat.
 import { CHAT_PLACEHOLDER, type ChatIcon } from '@bs/shared';
 import { Fragment, useEffect, useState } from 'react';
-import { THEMES } from '../../themes';
+import { loadTheme, THEMES } from '../../themes';
 import { api } from '../../store/api';
 import { CloudDocStore } from '../../store/CloudDocStore';
 import { errText } from '../Letters';
@@ -17,7 +17,7 @@ export function SiteToolbox() {
   return (
     <aside className="panel left" id="left">
       <div className="sec"><h3>Chủ đề · bối cảnh</h3>
-        {Object.values(THEMES).map(x => <Fragment key={x.key}><div className={'theme-card' + (x.key === d.theme ? ' on' : '') + (x.comingSoon ? ' soon' : '')} {...clickable(() => ctl.setTheme(x.key))}>
+        {Object.values(THEMES).map(x => <Fragment key={x.key}><div className={'theme-card' + (x.key === d.theme ? ' on' : '') + (x.comingSoon ? ' soon' : '')} {...clickable(() => void loadTheme(x.key).then(() => ctl.setTheme(x.key), () => engine.toast('Không tải được chủ đề, thử lại nhé')))}>
           <div className="pv">{x.preview.map(c => <i key={c} style={{ background: c }} />)}</div>
           <div><b>{x.name}</b><small>{x.tagline}</small></div>
           <span className="tag">{x.key === d.theme ? 'Đang dùng' : x.comingSoon ? 'Sắp có' : 'Chọn'}</span>

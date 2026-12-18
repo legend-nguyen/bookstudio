@@ -62,6 +62,8 @@ describe('document', () => {
     expect(d.pages[1]!.elements.at(-1)).toMatchObject({ type: 'voice', src: L, style: 'bubble' });
     const j = JSON.parse(JSON.stringify(doc())); j.pages[1].elements.at(-1).style = 'vinyl';
     expect(parseDoc(j).pages[1]!.elements.at(-1)).toMatchObject({ style: 'bubble' });
+    const k = JSON.parse(JSON.stringify(doc())); Object.assign(k.pages[1].elements.at(-1), { label: 'x'.repeat(61), peaks: Array(65).fill(.5) });
+    expect(parseDoc(k).pages[1]!.elements.at(-1)).toMatchObject({ label: 'x'.repeat(60), peaks: Array(64).fill(.5) }); // clipped, the doc still opens
   });
   it('a voice wish in the book (msgRef) parses, counts as a letter ref and leaves with its letter', () => {
     const d = fixture(); d.pages[1]!.elements.push(voice({ src: A, msgRef: '7' }));

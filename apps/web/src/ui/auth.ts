@@ -1,7 +1,7 @@
 // Who is signed in and which DocStore the engine uses: guest = IndexedDbDocStore, user = CloudDocStore(bookId).
 import { mapTracks, parseDoc, type DocStore, type LikeState, type TrackRef } from '@bs/shared';
 import { create } from 'zustand';
-import { getTheme } from '../themes';
+import { loadTheme } from '../themes';
 import { ApiError, api } from '../store/api';
 import { cloudAudio, forgetLocal, localAudio, moveLocalToCloud } from '../store/audioLibrary';
 import { CloudDocStore, clearGuest, guestForImport, wipeUserCache, type ConflictChoice } from '../store/CloudDocStore';
@@ -86,6 +86,8 @@ export async function initShared(token: string) {
 export async function unlockShared(token: string, password: string) {
   await api(`/api/s/${encodeURIComponent(token)}/unlock`, { method: 'POST', body: { password } });
   await initShared(token);
+  // the password was right but the cookie did not stick (in-app browsers often block it): say so instead of the same lock screen
+  if (useAccount.getState().sharedLock === token) throw new ApiError(0, 'cookie_blocked', 'Trình duyệt này đang chặn cookie nên chưa mở được sách. Hãy mở link bằng Chrome hoặc Safari.');
 }
 
 /** One view once the page has been visible for 3 s in a row; automation is not counted (the server drops bots, owners and repeats). */
@@ -105,7 +107,7 @@ export function openBook(id: string) {
 }
 
 export async function createBook(themeKey: string) {
-  const th = getTheme(themeKey);
+  const th = await loadTheme(themeKey);
   return (await api<{ id: string }>('/api/books', { method: 'POST', body: { doc: parseDoc(th.defaultDoc(th)) } })).id;
 }
 

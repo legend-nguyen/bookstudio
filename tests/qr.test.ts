@@ -1,13 +1,12 @@
 // Phase 16: every QR variant (PNG per theme × badge, the print card, the SVG) must decode back to exactly the share URL.
 import jsQR from 'jsqr';
 import { describe, expect, it } from 'vitest';
-import { THEMES } from '../apps/web/src/themes';
-import type { Theme } from '../apps/web/src/themes/types';
+import { loadAllThemes } from '../apps/web/src/themes';
 import { CARD, QUIET, badgeBox, contrast, drawCard, drawQr, monogram, qrColors, qrMatrix, qrSvg, slug, type Badge } from '../apps/web/src/ui/qr';
 import type { Ctx2D } from '../apps/web/src/core/canvas';
 
 const URL_ = 'https://xuongsach.example/s/AbCdEfGhIjKlMnOpQrStUv';
-const themes = Object.values(THEMES).filter((t): t is Theme => !t.comingSoon);
+const themes = await loadAllThemes();
 const BADGES: Badge[] = ['none', 'monogram', 'book'];
 
 /** A tiny software ctx: fillRect and roundRect+fill paint solid colour; everything else (text, strokes, arcs) is a no-op. */
