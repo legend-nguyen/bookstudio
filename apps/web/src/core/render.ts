@@ -1,11 +1,14 @@
 // Draws a page (cover or inner page) of the document into a 2D canvas. Port of legacy/src/core/render.js —
 // same numbers, same drawing order. Hit testing moved to @bs/shared (geometry.ts).
-import { expandTokens, type Anim, type ImageSize, type Background, type Doc, type Element, type FontKey, type Surface, type TocElement } from '@bs/shared';
+import { expandTokens, type Anim, type ImageSize, type Background, type Doc, type Element, type FontKey, type ImageElement, type Surface, type TocElement, type VideoElement, type VoiceElement } from '@bs/shared';
 import type { Theme } from '../themes/types';
 import { rrect, type Ctx2D } from './canvas';
+import { imageVariant, placeEl, placement } from './images/crop';
+import { hasFilter } from './images/filters';
+import { clearPhotos, filteredPhoto } from './images/photo';
 
-export const FONTS: Record<FontKey, string> = { display: '"Inter Tight"', body: 'Inter', serif: '"Playfair Display"', mono: '"JetBrains Mono"', fun: '"Baloo 2"', script: '"Dancing Script"', hand: '"Patrick Hand"' };
-export const FONT_OPTIONS: [FontKey, string][] = [['display', 'Inter Tight · đậm'], ['body', 'Inter · thường'], ['serif', 'Playfair · nghiêng'], ['mono', 'JetBrains Mono'], ['fun', 'Baloo 2 · vui nhộn'], ['script', 'Dancing Script · viết tay'], ['hand', 'Patrick Hand · ghi chú']];
+export const FONTS: Record<FontKey, string> = { display: '"Inter Tight"', body: 'Inter', serif: '"Playfair Display"', mono: '"JetBrains Mono"', fun: '"Baloo 2"', script: '"Dancing Script"', hand: '"Patrick Hand"', brush: '"Water Brush"' };
+export const FONT_OPTIONS: [FontKey, string][] = [['display', 'Inter Tight · đậm'], ['body', 'Inter · thường'], ['serif', 'Playfair · nghiêng'], ['mono', 'JetBrains Mono'], ['fun', 'Baloo 2 · vui nhộn'], ['script', 'Dancing Script · viết tay'], ['hand', 'Patrick Hand · ghi chú'], ['brush', 'Water Brush · thư pháp']];
 export const ANIMS: [Anim, string][] = [['none', 'Không'], ['float', 'Lơ lửng'], ['wiggle', 'Lắc lư'], ['spin', 'Xoay tròn'], ['pulse', 'Nhịp đập'], ['bounce', 'Nảy']];
 interface FontSpec { italic?: boolean | undefined; weight?: number | undefined; size: number; font?: FontKey | undefined }
 export const fontCss = (o: FontSpec, scale = 1) => `${o.italic ? 'italic ' : ''}${o.weight || 400} ${o.size * scale}px ${(o.font && FONTS[o.font]) || FONTS.body}`;
@@ -15,12 +18,16 @@ export interface RenderCtx {
   /** DocStore.assetUrl — resolves `asset:<id>` (full or thumb), passes other refs through. */
   assetUrl: (ref: string, size?: ImageSize) => string;
   t?: number; playing?: boolean; hint?: boolean; surfId?: string; skipId?: string | null;
+  /** View-mode hover: this photo is drawn lifted (raised, with a shadow) as a click target. */
+  liftId?: string | null;
   /** Canvas pixels per page unit; default 1. */
   scale?: number;
+  /** The voice note playing (phase 20a): its waveform shows progress p (0–1). */
+  voice?: { id: string; p: number } | null;
 }
 
 /** Resolves when the page fonts are loaded, or after 2.5 s at most (legacy boot). */
-const FONT_PROBES = ['800 40px "Inter Tight"', '400 20px Inter', 'italic 400 30px "Playfair Display"', '500 14px "JetBrains Mono"', '700 30px "Baloo 2"', '600 30px "Dancing Script"', '400 30px "Patrick Hand"'];
+const FONT_PROBES = ['800 40px "Inter Tight"', '400 20px Inter', 'italic 400 30px "Playfair Display"', '500 14px "JetBrains Mono"', '700 30px "Baloo 2"', '600 30px "Dancing Script"', '400 30px "Patrick Hand"', '400 30px "Water Brush"'];
 export const fontsReady = () => Promise.race([
   Promise.all(FONT_PROBES.map(f => document.fonts.load(f, 'Aă'))),
   new Promise(r => setTimeout(r, 2500)),
@@ -33,7 +40,7 @@ export const THUMB_PX = 320;
 const cache = new Map<string, HTMLImageElement>();
 let onLoad: (src: string) => void = () => {};
 export const onImageLoaded = (f: (src: string) => void) => { onLoad = f; };
-export const clearImages = () => { cache.clear(); tocLayout.clear(); };
+export const clearImages = () => { cache.clear(); tocLayout.clear(); clearPhotos(); };
 const ready = (im: HTMLImageElement | undefined) => (im?.complete && im.naturalWidth ? im : null);
 export function getImage(src: string, assetUrl: RenderCtx['assetUrl'], size: ImageSize = 'full'): HTMLImageElement | null {
   if (!src || src.startsWith('art:')) return null;
@@ -49,7 +56,12 @@ export function getImage(src: string, assetUrl: RenderCtx['assetUrl'], size: Ima
   return ready(im) ?? (size === 'full' ? ready(cache.get(src + '|thumb')) : null);
 }
 
+/** Resolves once every image requested so far has loaded or failed (draw once, await, draw again). */
+export const imagesSettled = () => Promise.all([...cache.values()].filter(im => !im.complete).map(im => new Promise(r => { im.addEventListener('load', r, { once: true }); im.addEventListener('error', r, { once: true }); })));
+
 /* ---------- animation ---------- */
+/** Page units → element-local units (what drawEl sets up before drawing an element at rest). */
+export function elTransform(c: Ctx2D, el: Element) { c.translate(el.x + el.w / 2, el.y + el.h / 2); c.rotate((el.rot || 0) * Math.PI / 180); c.translate(-el.w / 2, -el.h / 2); }
 export function animTransform(el: Element, t: number | null | undefined) {
   const o = { dx: 0, dy: 0, rot: 0, sc: 1 };
   if (t == null) return o;
@@ -106,10 +118,14 @@ export function drawBackground(c: Ctx2D, bg: Background | undefined, w: number, 
 }
 /** cover: px/py pick which part of the overflow shows (0 = left/top, 1 = right/bottom); contain stays centred. */
 export function fitImage(c: Ctx2D, im: HTMLImageElement, x: number, y: number, w: number, h: number, fit: 'cover' | 'contain', px = .5, py = .5) {
-  const iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height;
-  const k = fit === 'contain' ? Math.min(w / iw, h / ih) : Math.max(w / iw, h / ih);
-  if (fit === 'contain') px = py = .5;
-  c.drawImage(im, x + (w - iw * k) * px, y + (h - ih * k) * py, iw * k, ih * k);
+  const r = placement(im.naturalWidth || im.width, im.naturalHeight || im.height, w, h, fit, undefined, px, py);
+  c.drawImage(im, r.sx, r.sy, r.sw, r.sh, x + r.dx, y + r.dy, r.dw, r.dh);
+}
+/** A photo element: its framing (fit + crop) and filter; the filtered picture comes from the cache, the plain one stands in meanwhile. */
+function drawPhoto(c: Ctx2D, im: HTMLImageElement, el: ImageElement, ctx: RenderCtx) {
+  const r = placeEl(el, im.naturalWidth || im.width, im.naturalHeight || im.height);
+  const out = hasFilter(el.filter) ? filteredPhoto(im, el.src, el.id, r, ctx.scale ?? 1, el.filter, () => onLoad(el.src)) : null;
+  if (out) c.drawImage(out, r.dx, r.dy, r.dw, r.dh); else c.drawImage(im, r.sx, r.sy, r.sw, r.sh, r.dx, r.dy, r.dw, r.dh);
 }
 
 /* ---------- elements ---------- */
@@ -134,13 +150,17 @@ function drawEl(c: Ctx2D, el: Element, ctx: RenderCtx) {
       c.fillText(expandTokens(el.label, new Date()), w / 2, h / 2 + 1); c.textAlign = 'left'; break;
     }
     case 'image': {
+      if (el.id === ctx.liftId) { // the shadow needs an opaque shape: a contain-fit photo just rises
+        c.translate(0, -6);
+        if (el.fit !== 'contain') { c.save(); c.shadowColor = 'rgba(40,20,5,.45)'; c.shadowBlur = 22; c.shadowOffsetY = 10; c.fillStyle = '#fff'; rrect(c, 0, 0, w, h, el.radius || 0); c.fill(); c.restore(); }
+      }
       c.save(); rrect(c, 0, 0, w, h, el.radius || 0); c.clip();
       if (el.src?.startsWith('art:')) {
         const art = ctx.theme.arts[el.src.slice(4)];
         if (art) { const k = Math.max(w / 980, h / 596); c.translate((w - 980 * k) / 2, (h - 596 * k) / 2); c.scale(k, k); art.draw(c, 980, 596, ctx.t ?? 1.4); }
       } else {
-        const im = getImage(el.src, ctx.assetUrl, Math.max(w, h) * (ctx.scale ?? 1) <= THUMB_PX ? 'thumb' : 'full');
-        if (im) fitImage(c, im, 0, 0, w, h, el.fit || 'cover', el.posX, el.posY);
+        const im = getImage(el.src, ctx.assetUrl, imageVariant(w, h, ctx.scale ?? 1, el.fit === 'contain' ? 1 : el.crop?.zoom, THUMB_PX));
+        if (im) drawPhoto(c, im, el, ctx);
         else {
           c.fillStyle = 'rgba(110,63,24,.08)'; c.fillRect(0, 0, w, h);
           c.setLineDash([10, 8]); c.strokeStyle = 'rgba(110,63,24,.45)'; c.lineWidth = 3; rrect(c, 6, 6, w - 12, h - 12, Math.max(0, (el.radius || 0) - 4)); c.stroke(); c.setLineDash([]);
@@ -174,8 +194,80 @@ function drawEl(c: Ctx2D, el: Element, ctx: RenderCtx) {
       drawText(c, { ...el, lh: el.lh || 1.25 }, pad, pad * .7, w - pad * 2, el.fg); break;
     }
     case 'toc': drawToc(c, el, ctx); break;
+    case 'voice': drawVoice(c, el, ctx); break;
+    case 'video': { // the poster with ▶ and the length; while the clip plays, core/video/player.ts draws its frames with drawVideoBox
+      const im = el.poster ? getImage(el.poster, ctx.assetUrl, imageVariant(w, h, ctx.scale ?? 1, el.fit === 'contain' ? 1 : el.crop?.zoom, THUMB_PX)) : null;
+      drawVideoBox(c, el, im, im?.naturalWidth ?? 0, im?.naturalHeight ?? 0, true); break;
+    }
   }
   c.restore();
+}
+
+/** A video frame (element-local 0..w × 0..h): dark box, picture framed like a photo, border; `badge` = poster mode (▶, m:ss, empty hint). */
+export function drawVideoBox(c: Ctx2D, el: VideoElement, src: CanvasImageSource | null, iw: number, ih: number, badge: boolean) {
+  const { w, h } = el;
+  c.save(); rrect(c, 0, 0, w, h, el.radius || 0); c.clip();
+  c.fillStyle = '#1d1712'; c.fillRect(0, 0, w, h);
+  if (src && iw && ih) { const r = placeEl(el, iw, ih); c.drawImage(src, r.sx, r.sy, r.sw, r.sh, r.dx, r.dy, r.dw, r.dh); }
+  if (badge) {
+    const r = Math.max(14, Math.min(w, h) * .14);
+    c.fillStyle = 'rgba(0,0,0,.5)'; c.beginPath(); c.arc(w / 2, h / 2, r, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#fff'; c.beginPath(); c.moveTo(w / 2 - r * .35, h / 2 - r * .5); c.lineTo(w / 2 + r * .55, h / 2); c.lineTo(w / 2 - r * .35, h / 2 + r * .5); c.closePath(); c.fill();
+    c.textAlign = 'center';
+    if (!el.src) { c.font = `600 ${Math.max(12, Math.min(w, h) * .08)}px Inter`; c.textBaseline = 'top'; c.fillText('🎬 Chọn video ở hộp công cụ', w / 2, h / 2 + r + 8, w - 16); }
+    else if (el.durationMs) {
+      const fs = Math.max(11, Math.min(w, h) * .07), t = fmtMs(el.durationMs); c.font = `700 ${fs}px Inter`; const tw = c.measureText(t).width + fs;
+      c.fillStyle = 'rgba(0,0,0,.6)'; rrect(c, w - tw - fs * .6, h - fs * 2.2, tw, fs * 1.6, fs * .8); c.fill();
+      c.fillStyle = '#fff'; c.textBaseline = 'middle'; c.fillText(t, w - tw / 2 - fs * .6, h - fs * 1.4);
+    }
+    c.textAlign = 'left';
+  }
+  c.restore();
+  if (el.borderW) { c.strokeStyle = el.borderC || '#fff'; c.lineWidth = el.borderW; rrect(c, el.borderW / 2, el.borderW / 2, w - el.borderW, h - el.borderW, Math.max(0, (el.radius || 0) - el.borderW / 2)); c.stroke(); }
+}
+
+export const fmtMs = (ms: number) => { const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+/** A flat line until the clip is recorded (or a clip without peaks). */
+const FLAT = Array<number>(64).fill(80);
+/** Voice note card, local coordinates 0..w × 0..h: play / pause button, waveform (played part solid), m:ss, label. */
+export function drawVoice(c: Ctx2D, el: VoiceElement, ctx: Pick<RenderCtx, 'theme' | 'voice'>) {
+  const { w, h } = el, pal = ctx.theme.palette, v = ctx.voice?.id === el.id ? ctx.voice : null, minimal = el.style === 'minimal';
+  const ink = minimal ? el.color : pal.ink, peaks = el.peaks?.length ? el.peaks : FLAT;
+  let bx: number, by: number, bw: number, bh: number; // waveform box, set per style
+  if (el.style === 'cassette') {
+    c.fillStyle = pal.cream; c.shadowColor = 'rgba(60,25,5,.22)'; c.shadowBlur = 12; c.shadowOffsetY = 4; rrect(c, 0, 0, w, h, 12); c.fill(); c.shadowColor = 'transparent';
+    c.strokeStyle = pal.ink; c.lineWidth = 3; c.stroke();
+    c.fillStyle = el.color; rrect(c, 10, 10, w - 20, h * .32, 6); c.fill(); // label strip
+    const r = Math.min(h * .2, w * .1), cy = h * .66;
+    for (const cx of [w * .2, w * .8]) { c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.fillStyle = pal.ink; c.fill(); c.beginPath(); c.arc(cx, cy, r * .45, 0, Math.PI * 2); c.fillStyle = pal.cream; c.fill(); }
+    bx = w * .2 + r + 10; bw = w * .6 - 2 * r - 20; by = cy - r; bh = 2 * r;
+  } else {
+    if (!minimal) { c.fillStyle = el.color; c.shadowColor = 'rgba(60,25,5,.18)'; c.shadowBlur = 14; c.shadowOffsetY = 4; rrect(c, 0, 0, w, h, h / 2); c.fill(); c.shadowColor = 'transparent'; }
+    const d = h * .62; bx = h * .19 + d + h * .2; by = h * .22; bh = h * .56; bw = w - bx - h * .2 - Math.min(70, w * .18);
+    // play / pause button
+    c.beginPath(); c.arc(h * .19 + d / 2, h / 2, d / 2, 0, Math.PI * 2); c.fillStyle = ink; c.fill();
+    c.fillStyle = minimal ? pal.cream : el.color; const k = d * .2, cx = h * .19 + d / 2, cy = h / 2;
+    if (v) { c.fillRect(cx - k, cy - k, k * .7, 2 * k); c.fillRect(cx + k * .3, cy - k, k * .7, 2 * k); }
+    else { c.beginPath(); c.moveTo(cx - k * .7, cy - k * 1.1); c.lineTo(cx + k * 1.2, cy); c.lineTo(cx - k * .7, cy + k * 1.1); c.closePath(); c.fill(); }
+    c.font = `700 ${Math.max(12, h * .2)}px Inter`; c.textAlign = 'right'; c.textBaseline = 'middle'; c.fillStyle = ink;
+    c.fillText(el.durationMs ? fmtMs(el.durationMs) : '0:00', w - h * .2, el.label ? h * .36 : h / 2);
+    if (el.label) { c.font = `600 ${Math.max(10, h * .14)}px Inter`; c.globalAlpha *= .8; c.fillText(el.label, w - h * .2, h * .64, Math.min(70, w * .18) + h * .1); c.globalAlpha /= .8; }
+    c.textAlign = 'left';
+  }
+  if (el.style === 'cassette' && el.label) {
+    c.font = `600 ${Math.max(12, h * .16)}px "Patrick Hand"`; c.fillStyle = pal.ink; c.textBaseline = 'middle'; c.fillText(el.label, 20, 10 + h * .16, w - 40 - 50);
+  }
+  if (el.style === 'cassette') { c.font = `700 ${Math.max(11, h * .13)}px Inter`; c.textAlign = 'right'; c.textBaseline = 'middle'; c.fillStyle = pal.ink; c.fillText(el.durationMs ? fmtMs(el.durationMs) : '0:00', w - 20, 10 + h * .16); c.textAlign = 'left'; }
+  // waveform: one bar per peak, the played part solid, the rest faded
+  if (bw > 8) {
+    const n = peaks.length, step = bw / n, bar = Math.max(1, step * .6), played = v ? v.p * n : 0, a0 = c.globalAlpha;
+    c.fillStyle = ink;
+    for (let i = 0; i < n; i++) {
+      const ph = Math.max(2, (peaks[i]! / 1000) * bh);
+      c.globalAlpha = a0 * (i < played ? 1 : .4); c.fillRect(bx + i * step + (step - bar) / 2, by + (bh - ph) / 2, bar, ph);
+    }
+    c.globalAlpha = a0;
+  }
 }
 
 export function drawToc(c: Ctx2D, el: TocElement, ctx: Pick<RenderCtx, 'doc' | 'theme' | 'surfId'>) {

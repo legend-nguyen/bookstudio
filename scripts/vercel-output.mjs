@@ -10,16 +10,20 @@ rmSync(out, { recursive: true, force: true });
 cpSync(root + 'apps/web/dist', out + '/static', { recursive: true });
 mkdirSync(fn, { recursive: true });
 await build({
-  entryPoints: [root + 'apps/api/src/vercel.ts'], outfile: fn + '/index.mjs', bundle: true, platform: 'node', format: 'esm', target: 'node22',
+  entryPoints: [root + 'apps/api/src/vercel.ts'], outfile: fn + '/index.mjs', bundle: true, platform: 'node', format: 'esm', target: 'node24',
   external: ['pg-native'], // optional native driver pg only requires for `pg.native`
   // bundled CJS deps call require() for node builtins
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
 });
-writeFileSync(fn + '/.vc-config.json', JSON.stringify({ runtime: 'nodejs22.x', handler: 'index.mjs', launcherType: 'Nodejs', shouldAddHelpers: false }));
+// the SPA shell and the generic preview image, read by the function for /s/:token and /og/:token.jpg (phase 17 link previews)
+cpSync(root + 'apps/web/dist/index.html', fn + '/index.html');
+cpSync(root + 'apps/web/dist/og-default.jpg', fn + '/og-default.jpg');
+writeFileSync(fn + '/.vc-config.json', JSON.stringify({ runtime: 'nodejs24.x', handler: 'index.mjs', launcherType: 'Nodejs', shouldAddHelpers: false }));
 writeFileSync(fn + '/package.json', '{"type":"module"}');
 writeFileSync(out + '/config.json', JSON.stringify({
   version: 3,
   crons: [{ path: '/api/cron/gc', schedule: '0 3 * * *' }], // daily 03:00 UTC; needs CRON_SECRET in the Vercel env (else the route is 404)
-  routes: [{ handle: 'filesystem' }, { src: '/api(/.*)?', dest: '/api' }, { src: '/(.*)', dest: '/index.html' }], // SPA fallback (/s/<token>, deep links)
+  // /s/<token> and /og/<token>.jpg go to the function (the path reaches Fastify unchanged): crawlers get the book's Open Graph meta
+  routes: [{ handle: 'filesystem' }, { src: '/api(/.*)?', dest: '/api' }, { src: '/s/[^/]+/?', dest: '/api' }, { src: '/og/[^/]+\\.jpg', dest: '/api' }, { src: '/(.*)', dest: '/index.html' }], // SPA fallback (deep links)
 }, null, 1));
 console.log('vercel output ready:', out);

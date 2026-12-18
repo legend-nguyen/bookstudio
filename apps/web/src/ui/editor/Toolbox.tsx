@@ -9,6 +9,7 @@ import type { Theme } from '../../themes/types';
 import { useDoc, useEngine } from '../engineContext';
 import { clickable, useCtl } from './fields';
 import { useUi } from '../store';
+import { MyVideos } from './VideoPanel';
 
 /* thumbnails as data URLs, cached per theme */
 const thumbs = new Map<string, string>();
@@ -22,7 +23,7 @@ export function stickerThumb(th: Theme, k: string) {
   return thumb(th.key + ':st:' + k, 80, 80, x => { x.fillStyle = '#fdf3e1'; x.fillRect(0, 0, 80, 80); v.draw(x, 80, 80, k === 'cloud' ? '#ffffff' : pal.dots[keys.indexOf(k) % pal.dots.length]!, pal.yellow, 0); });
 }
 
-function Tile({ spec, label, extra = '', children }: { spec: AddSpec; label: string; extra?: string; children: ReactNode }) {
+export function Tile({ spec, label, extra = '', children }: { spec: AddSpec; label: string; extra?: string; children: ReactNode }) {
   const ctl = useCtl();
   return (
     <div className={'tile ' + extra} draggable title={`${label} — bấm để thêm hoặc kéo vào trang`} {...clickable(() => ctl.add(spec))}
@@ -61,6 +62,7 @@ export function Toolbox() {
             onClick={e => { e.stopPropagation(); void ctl.removeAsset(ref).then(ok => { if (ok) done(1, 'Đã xoá ảnh 🗑'); }); }}>✕</button>
         </Tile>)}</div>}
       </div>
+      <MyVideos />
       <div className="sec"><h3>Tranh động <small>chạy khi di chuột</small></h3><div className="grid g2">
         {Object.entries(th.arts).map(([k, v]) => <Tile key={k} spec={{ kind: 'art', o: { src: 'art:' + k } }} label={v.label} extra="mini">
           <img src={thumb(th.key + ':art:' + k, 160, 97, x => { x.scale(160 / 980, 97 / 596); v.draw(x, 980, 596, 1.4); })} alt="" /></Tile>)}

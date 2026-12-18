@@ -3,14 +3,17 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
-  CAMERA_FAR, CAMERA_FOV, CAMERA_NEAR, CAMERA_UP, CH, COVER_H, CW, PH, PW, QUALITY_LEVELS, PX, parseQuality, type Quality, PY, TONE_MAPPING_EXPOSURE,
-  History, clamp, defaultMusic, hasTokens, hitTest, parseDoc, swapThemeMusic, type Doc, type DocSnapshot, type DocStore, type MusicSettings, type Page, type Surface,
+  CAMERA_FAR, CAMERA_FOV, CAMERA_NEAR, CAMERA_UP, CH, COVER_H, CW, PH, PW, QUALITY_LEVELS, PX, parseQuality, type Quality, PY, TONE_MAPPING_EXPOSURE, judgeQuality, type QualityProbe,
+  History, clamp, defaultMusic, hasTokens, hitTest, parseDoc, slideshowSettings, spreadSeconds, swapThemeMusic, videoTarget, voiceTarget, zoomTarget, type Doc, type DocSnapshot, type DocStore, type MusicSettings, type Page, type Surface, type VoiceElement,
 } from '@bs/shared';
 import { Book, type PickResult, type Turn } from './book';
 import { ToyManager } from './toys';
 import { AudioManager, type AudioState } from './audio/AudioManager';
-import { clearImages, fontsReady, onImageLoaded, tocLayout } from './render';
+import { clearImages, fontsReady, isAnimated, onImageLoaded, tocLayout } from './render';
+import { VideoPlayer } from './video/player';
+import { ANIM_LOOP_S, Slideshow, cameraMotion, drift, type SlideState } from './slideshow';
 import { getTheme } from '../themes';
+import { randomTemplate } from './bookTemplates';
 import type { Environment, Theme } from '../themes/types';
 
 export type Mode = 'view' | 'edit';
@@ -24,6 +27,8 @@ export interface EngineEvents {
   chat: boolean;
   /** Id of the selected element being edited in place (textarea over the page), or null. */
   inline: string | null;
+  /** Id of the photo being reframed (crop mode over the selection box), or null. */
+  cropping: string | null;
   /** `action: 'quality'` = clicking it opens the quality picker. */
   toast: { text: string; action?: 'quality' };
   /** Render quality: the QUALITY_LEVELS index in use and whether the loop picks it. */
@@ -36,6 +41,10 @@ export interface EngineEvents {
   audio: AudioState;
   /** Images being optimized / uploaded (progress 0..1, cancel). */
   uploads: UploadJob[];
+  /** Hands-free playback (view mode). */
+  slideshow: SlideState;
+  /** Id of the photo open large (view mode), or null. */
+  lightbox: string | null;
 }
 export interface UploadJob { id: string; name: string; p: number; cancel: () => void }
 type Listener = (v: never) => void;
@@ -43,17 +52,21 @@ type Listener = (v: never) => void;
 declare global { interface Window { __app?: Engine } }
 
 const QUALITY_KEY = 'bs:quality';
+/** The slideshow's first voice note on a spread starts once the turn has settled. */
+const VOICE_DELAY_MS = 1000;
 const cssVar = (n: string) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(n)) || 0;
 /** Editor panel sizes (only media queries change them): read on resize / entering edit, not per frame — getComputedStyle after placeStages' writes forces a style recalc. */
 const panelVars = () => ({ L: cssVar('--L'), R: cssVar('--R'), T: cssVar('--T') });
 
 export class Engine {
   readonly renderer: THREE.WebGLRenderer; readonly scene = new THREE.Scene(); readonly camera: THREE.PerspectiveCamera;
-  readonly book: Book; readonly toys: ToyManager; readonly audio: AudioManager; readonly history = new History();
+  readonly book: Book; readonly toys: ToyManager; readonly audio: AudioManager; readonly history = new History(); readonly slides: Slideshow; readonly video: VideoPlayer;
   doc!: Doc; theme!: Theme; env: Environment | null = null;
-  mode: Mode = 'view'; tab: Tab = 'page'; paused = false; sel: Sel = { surf: null, id: null }; inline: string | null = null; toySel: string | null = null;
+  mode: Mode = 'view'; tab: Tab = 'page'; paused = false; sel: Sel = { surf: null, id: null }; inline: string | null = null; cropping: string | null = null; toySel: string | null = null;
   /** The saved doc failed validation: never overwrite it with what is shown instead. */
   readOnly = false;
+  lightbox: string | null = null; private lbResume = false;
+  private reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
   private pmrem: THREE.PMREMGenerator; private envRT: THREE.WebGLRenderTarget;
   private listeners = new Map<keyof EngineEvents, Set<Listener>>();
@@ -68,7 +81,7 @@ export class Engine {
   private zoom = 1; private pts = new Map<number, [number, number]>(); private pinch = 0; // overview zoom: wheel / pinch / + − 0 in view mode
   private siteBack = 0; private siteRev = 0;
   private q = 0; // QUALITY_LEVELS index, raised by the loop on slow GPUs (phones, integrated graphics) unless the visitor picked one
-  private autoQ = true;
+  private autoQ = true; private qProbe: QualityProbe = null; private qStop = false;
   private stages = new Map<string, { el: HTMLElement; surf: HTMLElement }>();
 
   constructor(readonly canvas: HTMLCanvasElement, readonly store: DocStore) {
@@ -90,7 +103,16 @@ export class Engine {
 
     this.book = new Book(this.scene, renderer, (r, s) => store.assetUrl(r, s));
     this.toys = new ToyManager(this.scene);
+    this.video = new VideoPlayer({ book: this.book, url: r => store.videoUrl?.(r) ?? '', active: () => this.mode === 'view' && !this.paused && !this.lightbox });
     this.audio = new AudioManager({ music: () => this.music, pages: () => this.spreadPages(), viewing: () => this.mode === 'view', trackSource: r => store.trackSource(r), saveGain: (r, db) => store.saveGain(r, db) }, s => this.emit('audio', s));
+    this.slides = new Slideshow({
+      spread: () => this.book.spread, maxSpread: () => this.book.MAXS, goTo: s => this.goTo(s), settings: () => slideshowSettings(this.doc), busy: () => this.audio.voiceBusy || this.voiceQueue.length > 0 || this.video.busy,
+      dwell: s => { const p = this.doc.pages, pages = [p[2 * s - 3], p[2 * s - 2]]; return Math.max(spreadSeconds(this.doc, pages), pages.some(isAnimated) ? ANIM_LOOP_S : 0); },
+    }, st => {
+      // the open spread plays its animations (no "di chuột để xem" hint) while the show runs
+      const b = this.book; if (b.playAll !== st.on) { b.playAll = st.on; b.opts.hint = !st.on; b.markAll(); }
+      this.emit('slideshow', st);
+    });
   }
 
   private bakeEnv() {
@@ -109,8 +131,9 @@ export class Engine {
     }
     await fontsReady();
     if (this.disposed) return;
-    const theme = getTheme(doc?.theme ?? 'playroom');
-    this.doc = doc ?? parseDoc(theme.defaultDoc(theme));
+    if (!doc) { const t = randomTemplate(); doc = parseDoc(t.build(getTheme(t.themeKey), {})); }
+    const theme = getTheme(doc.theme);
+    this.doc = doc;
     this.switchTheme(theme);
     this.applyScene();
     void this.music; // older docs: fill the theme's music defaults before the undo baseline
@@ -139,7 +162,7 @@ export class Engine {
     if (this.disposed) return;
     this.disposed = true;
     if (this.saveTimer !== undefined) { clearTimeout(this.saveTimer); this.save(); } // don't drop a pending save (HMR / unmount)
-    this.renderer.setAnimationLoop(null); clearTimeout(this.midnight);
+    this.renderer.setAnimationLoop(null); clearTimeout(this.midnight); this.slides.stop();
     const c = this.canvas;
     c.removeEventListener('pointerdown', this.onDown); c.removeEventListener('pointermove', this.onMove);
     c.removeEventListener('pointerleave', this.onLeave); c.removeEventListener('pointerup', this.onUp); c.removeEventListener('wheel', this.onWheel);
@@ -148,7 +171,7 @@ export class Engine {
     removeEventListener('dragover', this.onWinDragOver); removeEventListener('drop', this.onWinDrop);
     document.fonts.removeEventListener('loadingdone', this.repaintAll);
     onImageLoaded(() => {}); clearImages(); // decoded images of this book would otherwise outlive it (next book, next store)
-    this.audio.dispose(); this.book.dispose(); this.toys.dispose(); this.env?.dispose(); this.env = null;
+    this.video.dispose(); this.audio.dispose(); this.book.dispose(); this.toys.dispose(); this.env?.dispose(); this.env = null;
     // StrictMode/HMR reuse this canvas's GL context: leftover UNPACK_FLIP_Y makes the next renderer's empty 3D textures fail (texImage3D INVALID_OPERATION)
     const gl = this.renderer.getContext(); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     this.envRT.dispose(); this.pmrem.dispose(); this.renderer.dispose();
@@ -191,7 +214,7 @@ export class Engine {
   private repaintAll = () => { this.book.markAll(); };
   /** Only the surfaces showing this image: a 40-image book would otherwise repaint + re-upload every page 40 times while loading. */
   private repaintImage = (src: string) => {
-    const uses = (s: Surface) => (s.bg.type === 'image' && s.bg.src === src) || s.elements.some(e => e.type === 'image' && e.src === src);
+    const uses = (s: Surface) => (s.bg.type === 'image' && s.bg.src === src) || s.elements.some(e => (e.type === 'image' && e.src === src) || (e.type === 'video' && e.poster === src));
     if (uses(this.doc.cover)) this.book.markDirty('cover');
     for (const p of this.doc.pages) if (uses(p)) this.book.markDirty(p.id);
   };
@@ -205,7 +228,7 @@ export class Engine {
     }, next.getTime() - now.getTime() + 500);
   }
   rebuildBook() { this.book.build(this.doc, this.theme); this.emit('spread', this.book.spread); }
-  applyScene() { const s = this.doc.scene; this.env?.setSun(s.sunAzimuth, s.sunElevation, s.sunIntensity); }
+  applyScene() { const s = this.doc.scene; this.env?.setVariant?.(s.variant); this.env?.setSun(s.sunAzimuth, s.sunElevation, s.sunIntensity); }
   applySite() { this.emit('site', ++this.siteRev); }
   // swap in a whole document (undo / import / reset); uploaded assets stay with the store
   applyDoc(d: DocSnapshot) {
@@ -218,7 +241,7 @@ export class Engine {
   // pages stay; the room's toys and the book cloth/spine take the new theme's defaults (old toy types don't exist there)
   setTheme(key: string) {
     const th = getTheme(key), d = th.defaultDoc(th), { site, chat } = this.doc;
-    this.doc.theme = th.key; this.doc.toys = d.toys; this.doc.book = d.book;
+    this.doc.theme = th.key; this.doc.toys = d.toys; this.doc.book = d.book; this.doc.scene.variant = d.scene.variant; // variant keys belong to one theme
     // the hero headline and chat copy follow the theme; pages, brand, links and chat settings are kept
     site.title = d.site.title; site.accent = d.site.accent;
     Object.assign(chat, { title: d.chat.title, greeting: d.chat.greeting, replies: [...d.chat.replies], autoReply: d.chat.autoReply });
@@ -244,11 +267,27 @@ export class Engine {
   private turned(from: number) {
     const to = this.book.spread; if (this.mode !== 'view') return;
     this.audio.turn(Math.abs(to - from), !from || !to); if (!from) this.audio.openCover();
+    // a note stops with its page; in the slideshow the new spread's notes play once, in order, and hold the turn
+    this.audio.stopVoice();
+    this.voiceQueue = this.slides.state.on && !this.audio.prefs.muted ? this.spreadPages().flatMap(p => (p?.elements ?? []).filter((e): e is VoiceElement => e.type === 'voice' && !!e.src && !e.hidden)) : [];
+    this.voiceAt = performance.now() + VOICE_DELAY_MS;
+  }
+  private voiceQueue: VoiceElement[] = []; private voiceAt = 0; private voiceSurf: [string, string] | null = null;
+  /** Per frame: the slideshow's next queued note, and the playing note's progress to the page that shows it. */
+  private voiceFrame() {
+    if (this.voiceQueue.length && !this.audio.voiceBusy && performance.now() >= this.voiceAt) {
+      if (this.slides.state.on && this.slides.state.playing) { this.audio.toggleVoice(this.voiceQueue.shift()!); this.voiceAt = performance.now() + 400; }
+      else if (!this.slides.state.on) this.voiceQueue = [];
+    }
+    const v = this.audio.voiceProgress();
+    if (v && this.voiceSurf?.[0] !== v.id) { const s = [this.doc.cover, ...this.doc.pages].find(x => x.elements.some(e => e.id === v.id)); this.voiceSurf = [v.id, s === this.doc.cover ? 'cover' : s?.id ?? '']; }
+    this.book.setVoice(v && this.voiceSurf ? { id: v.id, p: v.p, surf: this.voiceSurf[1] } : null);
   }
   setPaused(v: boolean) { this.paused = v; }
   // legacy Editor.enter() / exit()
   setMode(m: Mode) {
     if (m === this.mode) return;
+    this.slides.stop(); this.closeLightbox(); this.setLift(null); this.setCropping(null); this.audio.stopVoice();
     const b = this.book; this.mode = m; this.audio.setPreview(null);
     b.opts.hint = m === 'view'; b.hovered = null; b.playAll = false; b.markAll();
     if (m === 'edit') { this.panels = panelVars(); this.emit('chat', false); this.emit('mode', m); this.setTab(this.tab); return; }
@@ -266,6 +305,7 @@ export class Engine {
   }
   setSelection(surf: string | null, id: string | null) {
     if (surf === this.sel.surf && id === this.sel.id) return;
+    if (this.cropping && id !== this.cropping) this.setCropping(null);
     this.sel = { surf, id }; this.emit('selection', this.sel);
   }
   selectToy(id: string | null) {
@@ -273,9 +313,11 @@ export class Engine {
     if (id !== this.toySel) { this.toySel = id; this.emit('toy', id); }
   }
   setInline(id: string | null) { this.inline = id; this.emit('inline', id); }
+  setCropping(id: string | null) { if (id !== this.cropping) { this.cropping = id; this.emit('cropping', id); } }
   toast(text: string, action?: 'quality') { this.emit('toast', { text, action }); }
   /** The visitor's pick ('auto' = the loop lowers it on slow devices); kept per device. */
   setQuality(v: Quality) {
+    this.qProbe = null; this.qStop = false;
     this.applyQuality(v === 'auto' ? 0 : v, v === 'auto');
     try { localStorage.setItem(QUALITY_KEY, String(v)); } catch { /* storage off: this session only */ }
   }
@@ -285,6 +327,22 @@ export class Engine {
     this.emit('quality', { level: this.q, auto: this.autoQ });
   }
   setUploads(jobs: UploadJob[]) { this.emit('uploads', jobs); }
+  /** View mode: show photo or clip `id` large; a running slideshow waits until the lightbox closes. */
+  openLightbox(id: string) {
+    if (!this.lightbox) { this.lbResume = this.slides.state.playing; this.slides.pause(); }
+    this.lightbox = id; this.emit('lightbox', id);
+  }
+  closeLightbox() {
+    if (!this.lightbox) return;
+    this.lightbox = null; this.emit('lightbox', null);
+    if (this.lbResume) this.slides.resume();
+  }
+  /** Hover lift of the photo under the pointer: repaints only the pages it leaves / enters. */
+  private setLift(v: { surf: string; id: string } | null) {
+    const o = this.book.opts, cur = o.liftId; if ((v?.id ?? null) === cur) return;
+    for (const s of [this.doc.cover, ...this.doc.pages]) if (s.elements.some(e => e.id === cur)) this.book.markDirty(s.id);
+    o.liftId = v?.id ?? null; if (v) this.book.markDirty(v.surf);
+  }
 
   /* ---------- editor stages: one overlay div per visible surface, glued to the 3D page every frame ---------- */
   registerStage(id: string, el: HTMLElement) {
@@ -354,11 +412,14 @@ export class Engine {
       const d = Math.max(7.2, 3.9 / tanX * .78) / (editing ? 1 : this.zoom), el = THREE.MathUtils.degToRad(cam.overviewEl || 56);
       tLook.set(.25, 0, -.45); tPos.set(tLook.x + .2, Math.sin(el) * d, tLook.z + Math.cos(el) * d);
     } else {
-      const d = Math.max(3.5 / (2 * tanX), 1.3 / (2 * tanY)) * (camera.aspect < 1 ? 1.03 : 1.16), el = THREE.MathUtils.degToRad(cam.openEl || 70); // portrait (tablets) is width-bound: spend the side margin on a bigger book
-      tLook.set(0, .04, .02); tPos.set(0, Math.sin(el) * d, tLook.z + Math.cos(el) * d);
+      const el = THREE.MathUtils.degToRad(cam.openEl || 70);
+      let d = Math.max(3.5 / (2 * tanX), 1.3 / (2 * tanY)) * (camera.aspect < 1 ? 1.03 : 1.16); // portrait (tablets) is width-bound: spend the side margin on a bigger book
+      const show = this.slides.state.on && cameraMotion(slideshowSettings(this.doc), this.reduced.matches) === 'gentle' ? drift(performance.now() / 1000) : null;
+      if (show) d *= show.k;
+      tLook.set(show?.dx ?? 0, .04, .02 + (show?.dz ?? 0)); tPos.set(tLook.x, Math.sin(el) * d, tLook.z + Math.cos(el) * d);
     }
     if (editing) { const { L, R } = this.panels; const sh = (R - L) / innerWidth * 2 * tanX * tPos.distanceTo(tLook) * .5; tLook.x += sh; tPos.x += sh; }
-    else { tPos.x += this.mouse.x * .12; tPos.z += this.mouse.y * .08; }
+    else if (!this.slides.state.on) { tPos.x += this.mouse.x * .12; tPos.z += this.mouse.y * .08; } // no parallax while the show frames the book
   }
   snapCamera() { this.cameraTarget(); this.camPos.copy(this.tPos); this.camLook.copy(this.tLook); }
 
@@ -408,9 +469,11 @@ export class Engine {
     const toy = this.toys.pick(this.ray);
     if (toy && toy !== this.hoverToy) this.toys.hop(toy);
     this.hoverToy = toy;
+    const data = p?.surfId && this.book.spread > 0 ? this.book.data(p.surfId) : undefined, z = data && p ? zoomTarget(data, p.x, p.y) : null;
+    this.setLift(z && data ? { surf: data.id, id: z.id } : null);
     this.canvas.style.cursor = this.linkAt(p) || p || toy ? 'pointer' : 'default';
   };
-  private onLeave = () => { this.book.hovered = null; this.mouse.set(0, 0); this.pts.clear(); this.pinch = 0; };
+  private onLeave = () => { this.book.hovered = null; if (this.mode === 'view') this.setLift(null); this.mouse.set(0, 0); this.pts.clear(); this.pinch = 0; };
   private onUp = (e: PointerEvent) => {
     this.pts.delete(e.pointerId); if (this.pts.size < 2) this.pinch = 0;
     if (this.mode !== 'view') return;
@@ -424,14 +487,19 @@ export class Engine {
     if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
     this.setNdc(e);
     const p = book.pick(this.ray); if (!p) return;
-    if (book.spread === 0) { this.goTo(1); return; }
+    if (book.spread === 0) { if (this.slides.state.on) this.slides.nudge(1); else this.goTo(1); return; }
+    const data = p.surfId ? book.data(p.surfId) : undefined, z = data && zoomTarget(data, p.x, p.y), v = data && voiceTarget(data, p.x, p.y), clip = data && videoTarget(data, p.x, p.y);
+    if (clip) { this.openLightbox(clip.id); return; } // with sound, in the lightbox
+    if (v) { this.voiceQueue = []; this.audio.toggleVoice(v); return; } // a click on a voice note plays / pauses it, never turns the page
+    if (z) { this.openLightbox(z.id); return; }
     if (this.followHref(this.linkAt(p))) return;
-    this.goTo(book.spread + (p.right ? 1 : -1));
+    if (this.slides.state.on) this.slides.nudge(p.right ? 1 : -1); else this.goTo(book.spread + (p.right ? 1 : -1));
   };
   // OS gesture / palm rejection cancels without pointerup: settle a half-turned page and forget the pointer, but never treat it as a click
   private onCancel = (e: PointerEvent) => { this.down = null; this.onUp(e); };
   private onKey = (e: KeyboardEvent) => {
-    if (this.mode !== 'view' || (e.target as Element | null)?.closest?.('input,textarea')) return;
+    // the slideshow controls and the lightbox handle their own keys (ui/Slideshow.tsx, ui/Lightbox.tsx)
+    if (this.mode !== 'view' || this.slides.state.on || this.lightbox || (e.target as Element | null)?.closest?.('input,textarea')) return;
     if (e.key === 'ArrowRight') this.goTo(this.book.spread + 1);
     if (e.key === 'ArrowLeft') this.goTo(this.book.spread - 1);
     if (e.key === 'Escape') this.goTo(0);
@@ -461,21 +529,18 @@ export class Engine {
 
   /* ---------- loop ---------- */
   private startLoop(onFirstFrame: () => void) {
-    const clock = new THREE.Clock(), t0 = performance.now(); let elapsed = 0, first = true, acc = 0, n = 0;
+    const clock = new THREE.Clock(), t0 = performance.now(), fr: number[] = []; let elapsed = 0, first = true;
     this.renderer.setAnimationLoop(() => {
       const raw = clock.getDelta(), dt = Math.min(raw, .05), { book, camera } = this;
       // skip the first 3 s (shader compile / texture uploads) and tab-switch gaps; judge every 120 frames
-      if (raw < .25 && performance.now() - t0 > 3000) { acc += raw; n++; }
-      if (n === 120) {
-        // shortcut: only steps down (a 30 fps-capped device, e.g. iOS Low Power, also ends at the last level); add a step-up probe if that matters
-        if (this.autoQ && acc / n > 1 / 45 && this.q < QUALITY_LEVELS.length - 1) {
-          if (this.q === 0) this.toast('Máy hơi yếu nên hình đã được giảm độ nét để mượt hơn — bấm để chọn chất lượng ⚙', this.mode === 'view' ? 'quality' : undefined);
-          // skip levels that render the same pixels here (a DPR-1 screen gains nothing from caps ≥ 1)
-          const pr = (i: number) => Math.min(devicePixelRatio, QUALITY_LEVELS[i]!.dpr); let to = this.q + 1;
-          while (to < QUALITY_LEVELS.length - 1 && pr(to) >= pr(this.q)) to++;
-          this.applyQuality(to, true);
+      if (raw < .25 && performance.now() - t0 > 3000) fr.push(raw);
+      if (fr.length === 120) {
+        const med = fr.sort((a, b) => a - b)[60]!, was = this.qProbe; fr.length = 0;
+        if (this.autoQ && !this.qStop) {
+          const r = judgeQuality(this.q, med, was, devicePixelRatio); this.qProbe = r.probe; this.qStop = !!r.stop;
+          if (was?.from === 0 && !r.stop) this.toast('Máy hơi yếu nên hình đã được giảm độ nét để mượt hơn — bấm để chọn chất lượng ⚙', this.mode === 'view' ? 'quality' : undefined);
+          if (r.q !== this.q) this.applyQuality(r.q, true);
         }
-        acc = n = 0;
       }
       if (!this.paused) elapsed += dt;
       book.update(dt, this.mode === 'edit' && this.tab === 'page');
@@ -484,7 +549,7 @@ export class Engine {
       this.camPos.lerp(this.tPos, k); this.camLook.lerp(this.tLook, k);
       camera.position.copy(this.camPos); camera.lookAt(this.camLook); camera.updateMatrixWorld();
       if (this.mode === 'edit' && this.tab === 'page') this.placeStages();
-      book.tick(dt, this.paused);
+      this.voiceFrame(); this.video.sync(); book.tick(dt, this.paused);
       this.toys.update(dt, this.paused, this.audio.isPlaying);
       this.env?.update(dt, elapsed, this.paused, this.doc.scene.motes !== false);
       this.renderer.render(this.scene, camera);

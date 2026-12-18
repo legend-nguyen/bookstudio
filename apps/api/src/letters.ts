@@ -1,12 +1,14 @@
 // Phase 13a: letters to a shared book (book_messages), the public guestbook and per-owner blocks.
 // Every write to book_messages adjusts the book_stats counters in the same transaction (npm run stats:maintain recounts).
-import { letterRefs, withoutLetters } from '@bs/shared';
+// Phase 20b: a letter may carry a voice wish — the sender's own clip (audio_tracks kind 'voice'), deleted with the letter.
+import { letterRefs, VOICE_WISH, withoutLetters } from '@bs/shared';
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import type { App } from './app';
+import { dropClips } from './audio';
 import { notFound, owned, Params, saveDoc, UUID } from './books';
 import type { Db, Tx } from './db';
-import { bookMessages as m, bookShares, bookStats, books, userBlocks, users } from './db/schema';
+import { audioTracks, bookMessages as m, bookShares, bookStats, books, userBlocks, users } from './db/schema';
 import { httpError } from './errors';
 
 type Visibility = (typeof m.visibility.enumValues)[number];
@@ -18,9 +20,13 @@ const LETTER_ID = /^\d{1,15}$/;
 export const normalizeLetter = (s: string) => s.normalize('NFC').replace(/\r\n?/g, '\n')
   .replace(/(?![\n\t])\p{Cc}/gu, '').trim().replace(/\n(?:[^\S\n]*\n){3,}/g, '\n\n\n');
 const LetterInput = z.object({
-  body: z.string().max(10 * MAX_BODY).transform(normalizeLetter).refine(s => s.length > 0 && [...s].length <= MAX_BODY), // code points, like char_length
+  body: z.string().max(10 * MAX_BODY).default('').transform(normalizeLetter).refine(s => [...s].length <= MAX_BODY), // code points, like char_length
   allowPublic: z.boolean().default(false),
-});
+  voiceId: z.guid().optional(), // not books' UUID: books → audio → letters → books leaves it undefined here
+}).refine(l => l.body.length > 0 || l.voiceId); // a voice wish may come without words
+/** What a list shows of a voice wish (null without one); the clip itself only through a voice-url route. */
+const voice = { durationMs: audioTracks.durationMs, peaks: audioTracks.peaks };
+const withVoice = and(eq(audioTracks.id, m.voiceId), eq(audioTracks.status, 'ready'));
 
 const tooMany = () => httpError(429, 'too_many', 'Bạn gửi thư quá nhanh, hãy thử lại sau.');
 
@@ -55,10 +61,12 @@ export const recountLetters = async (db: Db) => (await db.execute(sql`update ${b
         from ${bookStats} st left join ${m} x on x.book_id = st.book_id group by st.book_id) c
   where s.book_id = c.book_id and (s.message_count, s.unread_count, s.pending_count, s.public_count) is distinct from (c.n, c.u, c.p, c.pub)`)).rowCount ?? 0;
 
-/** Deletes letters, fixes the counters and removes their bubbles from books.doc (a new version) and from the published copy. */
+/** Deletes letters and their voice clips, fixes the counters and removes their bubbles from books.doc (a new version) and from the
+ *  published copy. Returns how many went and the clips' bucket keys, to delete once the transaction has committed. */
 export async function deleteLetters(t: Tx, where: SQL | undefined) {
-  const rows = await t.delete(m).where(where).returning({ id: m.id, bookId: m.bookId, readAt: m.readAt, visibility: m.visibility, allowPublic: m.allowPublic });
+  const rows = await t.delete(m).where(where).returning({ id: m.id, bookId: m.bookId, readAt: m.readAt, visibility: m.visibility, allowPublic: m.allowPublic, voiceId: m.voiceId });
   await count(t, rows, -1);
+  const keys = await dropClips(t, rows.map(r => r.voiceId));
   for (const [bookId, ids] of groupIds(rows.filter(r => r.allowPublic))) { // only those can be in a book
     const [b] = await t.select({ doc: books.doc, version: books.version }).from(books).where(eq(books.id, bookId)).for('update');
     const doc = b && withoutLetters(b.doc, ids);
@@ -67,7 +75,7 @@ export async function deleteLetters(t: Tx, where: SQL | undefined) {
     const pub = s?.doc && withoutLetters(s.doc, ids);
     if (pub) await t.update(bookShares).set({ publishedDoc: pub }).where(eq(bookShares.bookId, bookId));
   }
-  return rows;
+  return { count: rows.length, keys };
 }
 
 /** Mailbox full: drops the oldest letter that is read, not public and not shown in the book; 409 when there is none. */
@@ -78,7 +86,7 @@ async function evict(t: Tx, bookId: string) {
     .where(and(eq(m.bookId, bookId), isNotNull(m.readAt), ne(m.visibility, 'public'), shown.length ? notInArray(m.id, shown) : undefined))
     .orderBy(asc(m.createdAt), asc(m.id)).limit(1);
   if (!old) throw httpError(409, 'mailbox_full', 'Hộp thư của cuốn sách này đã đầy.');
-  await deleteLetters(t, eq(m.id, old.id));
+  return (await deleteLetters(t, eq(m.id, old.id))).keys;
 }
 
 /* ---------- keyset pagination on (created_at desc, id desc) ---------- */
@@ -112,6 +120,14 @@ export function letterRoutes(app: App, live: (token: string) => SQL | undefined)
     return b;
   };
   const letterId = (s: string) => { if (!LETTER_ID.test(s)) throw notFound(); return Number(s); };
+  /** After the commit; a bucket error only leaves orphans for audio:gc. */
+  const dropObjects = async (keys: string[]) => { if (keys.length) await app.storage?.delete(keys).catch((e: unknown) => app.log.warn({ err: e }, 'voice wish left for audio:gc')); };
+  /** A presigned GET of the voice wish of the letter matching `where`; any other letter is the same 404. */
+  const voiceUrl = async (where: SQL | undefined) => {
+    const [a] = await db.select({ key: audioTracks.storageKey }).from(m).innerJoin(audioTracks, withVoice).where(where);
+    if (!a || !app.storage) throw notFound();
+    return app.storage.presignGet(a.key);
+  };
   const ownerOf = (userId: string) => sql`${m.bookId} in (select ${books.id} from ${books} where ${books.ownerId} = ${userId} and ${books.deletedAt} is null)`;
 
   /* ---------- visitors (share token) ---------- */
@@ -119,10 +135,18 @@ export function letterRoutes(app: App, live: (token: string) => SQL | undefined)
     reply.header('X-Robots-Tag', 'noindex').header('Cache-Control', 'no-store');
     const b = await shared(req.params.token);
     if (!b.guestbook) return { enabled: false, items: [], nextCursor: null };
-    const rows = await db.select({ id: m.id, name: users.name, avatarUrl: users.avatarUrl, body: m.body, createdAt: m.createdAt, key })
-      .from(m).innerJoin(users, eq(users.id, m.senderId))
+    const rows = await db.select({ id: m.id, name: users.name, avatarUrl: users.avatarUrl, body: m.body, createdAt: m.createdAt, voice, key })
+      .from(m).innerJoin(users, eq(users.id, m.senderId)).leftJoin(audioTracks, withVoice)
       .where(and(eq(m.bookId, b.id), eq(m.visibility, 'public'), after(req.query.cursor))).orderBy(...order).limit(PAGE + 1);
     return { enabled: true, ...paged(rows) };
+  });
+
+  // a public letter's voice wish (the share gate has already checked the password and expiry)
+  app.get('/api/s/:token/messages/:id/voice-url', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } }, schema: { params: TokenParams.extend({ id: z.string() }) } }, async (req, reply) => {
+    reply.header('X-Robots-Tag', 'noindex').header('Cache-Control', 'no-store');
+    const b = await shared(req.params.token), id = letterId(req.params.id);
+    if (!b.guestbook) throw notFound();
+    return voiceUrl(and(eq(m.id, id), eq(m.bookId, b.id), eq(m.visibility, 'public')));
   });
 
   app.post('/api/s/:token/messages', { ...auth, schema: { params: TokenParams } }, async (req, reply) => {
@@ -131,30 +155,39 @@ export function letterRoutes(app: App, live: (token: string) => SQL | undefined)
     if (b.blocked) throw httpError(403, 'cannot_send', 'Không gửi được thư tới cuốn sách này.');
     const input = LetterInput.safeParse(req.body);
     if (!input.success) throw httpError(422, 'invalid', `Thư phải có từ 1 đến ${MAX_BODY} ký tự.`);
-    const { body, allowPublic } = input.data;
+    const { body, allowPublic, voiceId } = input.data;
     const visibility: Visibility = !allowPublic ? 'private' : b.guestbook && b.autoApprove ? 'public' : 'pending';
-    const id = await tx(async t => {
+    const { id, keys } = await tx(async t => {
       // one send at a time per sender (rate limits) and per book (the cap), in that order
       await t.select({ id: users.id }).from(users).where(eq(users.id, uid)).for('no key update');
       await t.insert(bookStats).values({ bookId: b.id }).onConflictDoNothing();
       const [st] = await t.select({ n: bookStats.messageCount }).from(bookStats).where(eq(bookStats.bookId, b.id)).for('update');
       const [r] = await t.select({
         hour: sql<number>`count(*) filter (where ${m.bookId} = ${b.id} and ${m.createdAt} > now() - interval '1 hour')`.mapWith(Number),
+        voices: sql<number>`count(*) filter (where ${m.voiceId} is not null and ${m.createdAt} > now() - interval '1 hour')`.mapWith(Number),
         day: sql<number>`count(*)`.mapWith(Number),
       }).from(m).where(and(eq(m.senderId, uid), gt(m.createdAt, sql`now() - interval '1 day'`)));
-      if (r!.hour >= PER_BOOK_HOUR || r!.day >= PER_DAY) throw tooMany();
-      if (st!.n >= MAX_LETTERS) await evict(t, b.id);
-      const [row] = await t.insert(m).values({ bookId: b.id, senderId: uid, body, allowPublic, visibility })
+      if (r!.hour >= PER_BOOK_HOUR || r!.day >= PER_DAY || (voiceId && r!.voices >= VOICE_WISH.perHour)) throw tooMany();
+      if (voiceId) { // the sender's own ready voice clip, short enough, on no other letter
+        const [v] = await t.select({ ms: audioTracks.durationMs, used: sql<boolean>`exists(select 1 from book_messages x where x.voice_id = audio_tracks.id)` }).from(audioTracks)
+          .where(and(eq(audioTracks.id, voiceId), eq(audioTracks.ownerId, uid), eq(audioTracks.kind, 'voice'), eq(audioTracks.status, 'ready')));
+        if (!v) throw httpError(422, 'bad_voice', 'Không tìm thấy bản ghi âm, hãy ghi lại.');
+        if (v.ms > VOICE_WISH.ms) throw httpError(413, 'voice_too_long', `Lời chúc giọng nói dài tối đa ${VOICE_WISH.ms / 1000} giây.`);
+        if (v.used) throw httpError(409, 'voice_used', 'Bản ghi âm này đã được gửi kèm một lời nhắn khác.');
+      }
+      const keys = st!.n >= MAX_LETTERS ? await evict(t, b.id) : [];
+      const [row] = await t.insert(m).values({ bookId: b.id, senderId: uid, body, allowPublic, visibility, voiceId })
         .returning({ id: m.id, bookId: m.bookId, readAt: m.readAt, visibility: m.visibility });
       await count(t, [row!], 1);
-      return row!.id;
+      return { id: row!.id, keys };
     });
+    await dropObjects(keys);
     return reply.code(201).send({ id, visibility });
   });
 
   app.get('/api/s/:token/messages/mine', { ...auth, schema: { params: TokenParams, querystring: Query } }, async req => {
     const b = await shared(req.params.token);
-    return paged(await db.select({ id: m.id, body: m.body, allowPublic: m.allowPublic, visibility: m.visibility, createdAt: m.createdAt, key }).from(m)
+    return paged(await db.select({ id: m.id, body: m.body, allowPublic: m.allowPublic, visibility: m.visibility, createdAt: m.createdAt, voice, key }).from(m).leftJoin(audioTracks, withVoice)
       .where(and(eq(m.senderId, req.user!.id), eq(m.bookId, b.id), after(req.query.cursor))).orderBy(...order).limit(PAGE + 1));
   });
 
@@ -172,8 +205,8 @@ export function letterRoutes(app: App, live: (token: string) => SQL | undefined)
     const b = await ownedBook(req.user!.id, req.params.id), inBook = letterRefs(b.doc);
     const rows = await db.select({
       id: m.id, sender: { id: users.id, name: users.name, avatarUrl: users.avatarUrl }, body: m.body, allowPublic: m.allowPublic,
-      visibility: m.visibility, createdAt: m.createdAt, readAt: m.readAt, key,
-    }).from(m).innerJoin(users, eq(users.id, m.senderId))
+      visibility: m.visibility, createdAt: m.createdAt, readAt: m.readAt, voice: { id: audioTracks.id, ...voice }, key,
+    }).from(m).innerJoin(users, eq(users.id, m.senderId)).leftJoin(audioTracks, withVoice)
       .where(and(eq(m.bookId, b.id), FILTERS[req.query.filter], after(req.query.cursor))).orderBy(...order).limit(PAGE + 1);
     const p = paged(rows);
     return { ...p, items: p.items.map(r => ({ ...r, inBook: inBook.has(String(r.id)) })) };
@@ -213,9 +246,16 @@ export function letterRoutes(app: App, live: (token: string) => SQL | undefined)
   // the sender or the book's owner
   app.delete('/api/messages/:id', { ...auth, schema: { params: Params } }, async (req, reply) => {
     const id = letterId(req.params.id), uid = req.user!.id;
-    const rows = await tx(t => deleteLetters(t, and(eq(m.id, id), or(eq(m.senderId, uid), ownerOf(uid)))));
-    if (!rows.length) throw notFound();
+    const r = await tx(t => deleteLetters(t, and(eq(m.id, id), or(eq(m.senderId, uid), ownerOf(uid)))));
+    if (!r.count) throw notFound();
+    await dropObjects(r.keys);
     return reply.code(204).send();
+  });
+  // the voice wish of a letter, for the sender or the book's owner
+  app.get('/api/messages/:id/voice-url', { ...auth, schema: { params: Params } }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const uid = req.user!.id;
+    return voiceUrl(and(eq(m.id, letterId(req.params.id)), or(eq(m.senderId, uid), ownerOf(uid))));
   });
 
   /* ---------- blocks (per owner, across all their books) ---------- */
@@ -225,17 +265,19 @@ export function letterRoutes(app: App, live: (token: string) => SQL | undefined)
   app.post('/api/blocks', { ...auth, schema: { body: z.object({ userId: z.string(), deleteTheirLetters: z.boolean().default(false) }) } }, async (req, reply) => {
     const uid = req.user!.id, { userId, deleteTheirLetters } = req.body;
     if (!UUID.test(userId) || userId === uid) throw notFound();
+    let keys: string[] = [];
     await tx(async t => {
       const [u] = await t.select({ id: users.id }).from(users).where(eq(users.id, userId));
       if (!u) throw notFound();
       await t.insert(userBlocks).values({ ownerId: uid, blockedId: userId }).onConflictDoNothing();
       const theirs = and(eq(m.senderId, userId), sql`${m.bookId} in (select ${books.id} from ${books} where ${books.ownerId} = ${uid})`);
-      if (deleteTheirLetters) await deleteLetters(t, theirs);
+      if (deleteTheirLetters) keys = (await deleteLetters(t, theirs)).keys;
       else { // out of the guestbook: back to pending, so approving them again stays possible
         const rows = await t.update(m).set({ visibility: 'pending' }).where(and(theirs, eq(m.visibility, 'public'))).returning({ id: m.id, bookId: m.bookId });
         for (const [bookId, ids] of groupIds(rows)) await bump(t, bookId, { publicCount: -ids.size, pendingCount: ids.size });
       }
     });
+    await dropObjects(keys);
     return reply.code(204).send();
   });
 

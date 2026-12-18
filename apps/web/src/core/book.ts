@@ -51,8 +51,14 @@ export class Book {
   aniso: number; group = new THREE.Group();
   surfaces = new Map<string, PageSurface>(); dirty = new Set<string>(); turns: Turn[] = []; pickables: THREE.Object3D[] = [];
   spread = 0; tilt = .12;
-  opts: { hint: boolean; skipId: string | null } = { hint: true, skipId: null };
+  opts: { hint: boolean; skipId: string | null; liftId: string | null } = { hint: true, skipId: null, liftId: null };
   hovered: string | null = null; playAll = false; playing = new Set<string>(); frameAcc = 0;
+  /** After a surface is repainted (the video player re-takes its base layer). */
+  onPaint: (id: string) => void = () => {};
+  /** The surface a clip plays on: kept 1× like animated pages (its texture is re-uploaded at 24 fps). */
+  videoSurf: string | null = null;
+  /** The voice note playing and the surface it is on; its page repaints only when another waveform bar fills (stays sharp). */
+  private voice: { id: string; p: number; surf: string } | null = null; private voiceKey = '';
   doc!: Doc; theme!: Theme;
   NL = 1; MAXS = 1; pageTop0 = 0; coverP = 0;
   leaves: Leaf[] = []; spine!: THREE.Mesh; coverPivot!: THREE.Group;
@@ -138,8 +144,13 @@ export class Book {
   paint(id: string, playing = false) {
     const data = this.data(id); if (!data) return;
     const s = this.surface(id, PX, id === 'cover' ? COVER_H : PY);
-    renderPage(s.ctx, data, { theme: this.theme, doc: this.doc, assetUrl: this.assetUrl, t: s.t, playing, hint: this.opts.hint && id !== 'cover', surfId: id, skipId: this.opts.skipId, scale: s.k });
-    s.tex.needsUpdate = true;
+    renderPage(s.ctx, data, { theme: this.theme, doc: this.doc, assetUrl: this.assetUrl, t: s.t, playing, hint: this.opts.hint && id !== 'cover', surfId: id, skipId: this.opts.skipId, liftId: this.opts.liftId, scale: s.k, voice: this.voice });
+    s.tex.needsUpdate = true; this.onPaint(id);
+  }
+  setVoice(v: { id: string; p: number; surf: string } | null) {
+    const key = v ? `${v.id}:${Math.floor(v.p * 64)}` : '';
+    if (key === this.voiceKey) return;
+    this.markDirty(this.voice?.surf); this.voice = v; this.voiceKey = key; this.markDirty(v?.surf);
   }
   /** Resizes a surface's canvas (repainted on the next flush); the GPU texture is reallocated at the new size. */
   private setScale(s: PageSurface, k: number) {
@@ -161,9 +172,9 @@ export class Book {
     for (const id of want) { this.playing.add(id); this.surface(id).t += dt; }
     this.frameAcc += dt;
     if (this.frameAcc > 1 / 30) { this.frameAcc = 0; for (const id of this.playing) this.dirty.add(id); }
-    // animating pages stay 1×: repainting 4× the pixels at 30 fps is what lagged
+    // animating pages (and the page a clip plays on) stay 1×: repainting / uploading 4× the pixels at 30 fps is what lagged
     const sharp = new Set(this.visibleSurfaces().map(v => v.id));
-    for (const s of this.surfaces.values()) this.setScale(s, sharp.has(s.id) && !this.playing.has(s.id) ? SHARP : 1);
+    for (const s of this.surfaces.values()) this.setScale(s, sharp.has(s.id) && !this.playing.has(s.id) && s.id !== this.videoSurf ? SHARP : 1);
     this.flush();
   }
 

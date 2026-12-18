@@ -1,14 +1,16 @@
 // Phase 14b: the user's own songs. Guest: blobs in this device's IndexedDB ('audio' store, refs 'local:<uuid>'), never in
 // the doc. Signed in: the account's private bucket, uploaded and played through presigned URLs (refs 'audio:<uuid>');
 // the API only signs and keeps metadata. Both libraries feed the track registry the player and the editor read.
-import { AUDIO_LIMITS, CONVERT_MSG, quotaError, sniffAudio, trackLimitError, type AudioMime, type AudioUsage, type TrackRef, type TrackSource, type UserTrack } from '@bs/shared';
+import { AUDIO_LIMITS, CONVERT_MSG, limitsOf, quotaError, sniffAudio, trackLimitError, type AudioKind, type AudioMime, type AudioUsage, type TrackRef, type TrackSource, type UserTrack } from '@bs/shared';
 import { setUserTracks } from '../core/audio/tracks';
 import { ApiError, api } from './api';
 import { tx } from './IndexedDbDocStore';
 
 /** A file checked on this device, ready for either library. */
-export interface Prepared { file: Blob; mime: AudioMime; sha256: string; bytes: number; durationMs: number; title: string; artist: string | null }
-export interface Library { cloud: boolean; limits: AudioUsage; list(): Promise<AudioUsage>; upload(p: Prepared, progress: (f: number) => void, signal: AbortSignal): Promise<TrackRef>;
+export interface Prepared { file: Blob; mime: AudioMime; sha256: string; bytes: number; durationMs: number; title: string; artist: string | null; kind?: AudioKind; peaks?: number[] }
+export interface Library { cloud: boolean; limits: AudioUsage; list(): Promise<AudioUsage>;
+  /** Voice notes (phase 20a), newest first; kept out of the music registry. */
+  voices(): Promise<{ clips: UserTrack[]; used: AudioUsage }>; upload(p: Prepared, progress: (f: number) => void, signal: AbortSignal): Promise<TrackRef>;
   patch(ref: TrackRef, o: { title?: string; artist?: string | null; rightsConfirmed?: boolean }): Promise<void>; remove(ref: TrackRef): Promise<void> }
 
 const EXT = /\.(mp3|m4a|ogg|oga|opus|webm)$/i;
@@ -22,40 +24,43 @@ const duration = (f: Blob) => new Promise<number>((res, rej) => {
 });
 
 /** Name, container (magic bytes, not the extension), length, sha256 and limits; "Ca sĩ - Tên bài.mp3" prefills both fields. */
-export async function prepareAudio(file: File): Promise<Prepared> {
+export async function prepareAudio(file: File, as: AudioKind = 'music'): Promise<Prepared> {
   const kind = sniffAudio(new Uint8Array(await file.slice(0, 64).arrayBuffer()));
   if (kind === 'wav' || kind === 'flac' || /\.(wav|flac)$/i.test(file.name)) throw new Error(CONVERT_MSG);
   if (!kind || !EXT.test(file.name)) throw new Error('Chỉ nhận bài nhạc mp3, m4a, ogg hoặc webm.');
-  const big = trackLimitError(file.size, 0); if (big) throw new Error(big);
-  const durationMs = await duration(file), long = trackLimitError(file.size, durationMs); if (long) throw new Error(long);
+  const big = trackLimitError(file.size, 0, as); if (big) throw new Error(big);
+  const durationMs = await duration(file), long = trackLimitError(file.size, durationMs, as); if (long) throw new Error(long);
   const sha256 = hex(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
   const base = file.name.replace(/\.[^.]+$/, '').replace(/_/g, ' ').trim(), m = /^(.+?)\s+-\s+(.+)$/.exec(base);
-  return { file, mime: kind, sha256, bytes: file.size, durationMs, title: (m ? m[2]! : base).slice(0, 120) || 'Bài nhạc', artist: m ? m[1]!.slice(0, 120) : null };
+  return { file, mime: kind, sha256, bytes: file.size, durationMs, title: (m ? m[2]! : base).slice(0, 120) || 'Bài nhạc', artist: m ? m[1]!.slice(0, 120) : null, kind: as };
 }
 
 /* ---------- guest: IndexedDB ---------- */
-interface LocalRec { id: string; blob: Blob; mime: AudioMime; title: string; artist: string | null; durationMs: number; gainDb: number | null; sha256: string; bytes: number }
+interface LocalRec { id: string; blob: Blob; mime: AudioMime; title: string; artist: string | null; durationMs: number; gainDb: number | null; sha256: string; bytes: number; kind?: AudioKind; peaks?: number[] }
 const AUDIO = 'audio';
 const recs = () => tx<LocalRec[]>('readonly', s => s.getAll(), AUDIO).catch(() => [] as LocalRec[]);
 const rec = (ref: string) => tx<LocalRec | undefined>('readonly', s => s.get(ref.slice(6)), AUDIO);
 const put = (r: LocalRec) => tx('readwrite', s => s.put(r, r.id), AUDIO);
 const used = (rs: { bytes: number }[]): AudioUsage => ({ count: rs.length, bytes: rs.reduce((a, r) => a + r.bytes, 0) });
+const kindOf = (r: { kind?: AudioKind }) => r.kind ?? 'music';
+const track = (r: LocalRec): UserTrack => ({ ref: `local:${r.id}`, title: r.title, artist: r.artist, durationMs: r.durationMs, bytes: r.bytes, gainDb: r.gainDb, rightsConfirmed: false, kind: kindOf(r), peaks: r.peaks ?? null });
 
 export const localAudio: Library = {
   cloud: false, limits: AUDIO_LIMITS.guest,
   async list() {
-    const rs = await recs();
-    setUserTracks(rs.map(r => ({ ref: `local:${r.id}`, title: r.title, artist: r.artist, durationMs: r.durationMs, bytes: r.bytes, gainDb: r.gainDb, rightsConfirmed: false })));
+    const rs = (await recs()).filter(r => kindOf(r) === 'music');
+    setUserTracks(rs.map(track));
     return used(rs);
   },
+  async voices() { const rs = (await recs()).filter(r => kindOf(r) === 'voice'); return { clips: rs.map(track).reverse(), used: used(rs) }; },
   async upload(p, progress) {
-    const rs = await recs();
+    const rs = await recs(), kind = p.kind ?? 'music';
     const dup = rs.find(r => r.sha256 === p.sha256); progress(1);
     if (dup) return `local:${dup.id}`;
-    const q = quotaError(used(rs), p.bytes, AUDIO_LIMITS.guest); if (q) throw new Error(q);
+    const q = quotaError(used(rs.filter(r => kindOf(r) === kind)), p.bytes, limitsOf(kind).guest, kind === 'voice' ? 'lời nhắn' : 'bài'); if (q) throw new Error(q);
     if (!rs.length) void navigator.storage?.persist?.().catch(() => false); // ask once: keep the songs when the browser cleans up
     const id = crypto.randomUUID();
-    await put({ id, blob: p.file, mime: p.mime, title: p.title, artist: p.artist, durationMs: p.durationMs, gainDb: null, sha256: p.sha256, bytes: p.bytes });
+    await put({ id, blob: p.file, mime: p.mime, title: p.title, artist: p.artist, durationMs: p.durationMs, gainDb: null, sha256: p.sha256, bytes: p.bytes, kind, ...(p.peaks ? { peaks: p.peaks } : {}) });
     return `local:${id}`;
   },
   async patch(ref, o) { const r = await rec(ref); if (r) await put({ ...r, ...(o.title ? { title: o.title } : {}), ...(o.artist !== undefined ? { artist: o.artist || null } : {}) }); },
@@ -87,8 +92,9 @@ export const putFile = (url: string, headers: Record<string, string>, body: Blob
 export const cloudAudio: Library & { usage(ref: TrackRef): Promise<{ bookId: string; title: string; where: string[] }[]> } = {
   cloud: true, limits: AUDIO_LIMITS.account,
   async list() { const r = await api<{ tracks: UserTrack[]; used: AudioUsage }>('/api/audio'); setUserTracks(r.tracks); return r.used; },
+  async voices() { const r = await api<{ tracks: UserTrack[]; used: AudioUsage }>('/api/audio?kind=voice'); return { clips: r.tracks, used: r.used }; },
   async upload(p, progress, signal) {
-    const r = await api<Upload>('/api/audio/uploads', { method: 'POST', body: { sha256: p.sha256, bytes: p.bytes, mime: p.mime, durationMs: p.durationMs, title: p.title, artist: p.artist } });
+    const r = await api<Upload>('/api/audio/uploads', { method: 'POST', body: { sha256: p.sha256, bytes: p.bytes, mime: p.mime, durationMs: p.durationMs, title: p.title, artist: p.artist, kind: p.kind, peaks: p.peaks } });
     if (r.existing) { progress(1); return `audio:${r.id}`; }
     try { await putFile(r.uploadUrl!, r.headers!, p.file, progress, signal); }
     catch (e) { void api(`/api/audio/${r.id}`, { method: 'DELETE' }).catch(() => undefined); throw e; } // the pending row would count against the quota for an hour
@@ -117,13 +123,13 @@ export function saveCloudGain(ref: TrackRef, db: number) {
   void api(`/api/audio/${ref.slice(6)}`, { method: 'PATCH', body: { gainDb: Math.round(db * 10) / 10 } }).catch(() => gained.delete(ref));
 }
 
-/** Guest → account: every local song through the bucket flow. Returns local ref → audio ref for the ones that made it
+/** Guest → account: every local song and voice note through the bucket flow. Returns local ref → audio ref for the ones that made it
  *  (those blobs are removed by `forgetLocal` once the book is on the server); the rest stay on this device. */
 export async function moveLocalToCloud(): Promise<Map<TrackRef, TrackRef>> {
   const moved = new Map<TrackRef, TrackRef>(), ctrl = new AbortController();
   for (const r of await recs()) {
     try {
-      moved.set(`local:${r.id}`, await cloudAudio.upload({ file: r.blob, mime: r.mime, sha256: r.sha256, bytes: r.bytes, durationMs: r.durationMs, title: r.title, artist: r.artist }, () => {}, ctrl.signal));
+      moved.set(`local:${r.id}`, await cloudAudio.upload({ file: r.blob, mime: r.mime, sha256: r.sha256, bytes: r.bytes, durationMs: r.durationMs, title: r.title, artist: r.artist, kind: kindOf(r), ...(r.peaks ? { peaks: r.peaks } : {}) }, () => {}, ctrl.signal));
     } catch (e) { console.warn('[book-studio] bài nhạc chưa đưa lên được, vẫn giữ trên máy này', r.title, e); }
   }
   return moved;

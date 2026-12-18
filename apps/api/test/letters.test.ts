@@ -138,7 +138,7 @@ describe('visibility and the guestbook', () => {
     const pub = await sent(c.call, token, 'công khai', true);
     await owner.call({ method: 'POST', url: `/api/messages/${pub.id}/approve` });
     const res = await guestbook(token);
-    expect(res.json()).toEqual({ enabled: true, nextCursor: null, items: [{ id: pub.id, name: expect.any(String), avatarUrl: null, body: 'công khai', createdAt: expect.any(String) }] });
+    expect(res.json()).toEqual({ enabled: true, nextCursor: null, items: [{ id: pub.id, name: expect.any(String), avatarUrl: null, body: 'công khai', createdAt: expect.any(String), voice: null }] });
     for (const s of ['riêng tư', 'chờ duyệt', a.id, b.id, c.id, '@example.com']) expect(res.body).not.toContain(s);
     expect((await app.inject({ url: `/api/s/${token}` })).json().mailbox).toEqual({ guestbookEnabled: true, publicCount: 1 });
 
@@ -177,7 +177,7 @@ describe('senders and owners', () => {
     const { id, token, owner } = await sharedBook({ guestbookEnabled: true }), u = await user(), stranger = await user();
     const priv = await sent(u.call, token, 'riêng'), pend = await sent(u.call, token, 'chờ', true), third = await sent(u.call, token, 'ba');
     const all = await mailbox(owner.call, id);
-    expect(all.items[0]).toEqual({ id: third.id, sender: { id: u.id, name: expect.any(String), avatarUrl: null }, body: 'ba', allowPublic: false, visibility: 'private', createdAt: expect.any(String), readAt: null, inBook: false });
+    expect(all.items[0]).toEqual({ id: third.id, sender: { id: u.id, name: expect.any(String), avatarUrl: null }, body: 'ba', allowPublic: false, visibility: 'private', createdAt: expect.any(String), readAt: null, voice: null, inBook: false });
     expect(JSON.stringify(all)).not.toContain('@example.com');
     expect((await owner.call({ method: 'POST', url: `/api/books/${id}/messages/read`, payload: { ids: [priv.id] } })).json()).toEqual({ read: 1 });
     expect((await mailbox(owner.call, id, '?filter=unread')).items).toHaveLength(2);

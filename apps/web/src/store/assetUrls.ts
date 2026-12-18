@@ -25,3 +25,18 @@ export class AssetUrls {
   url(id: string, size: ImageSize) { const u = this.map.get(id); return u && u.until > Date.now() ? u[size] : this.fallback(id, size); }
   close() { clearTimeout(this.timer); }
 }
+
+/** Phase 21b: signed clip URLs, `{ id: { url, expiresAt } }` with the book / share (only clips the server lets this viewer play). */
+export type VideoUrlMap = Record<string, { url: string; expiresAt: string }>;
+export class VideoUrls {
+  private map = new Map<string, { url: string; until: number }>(); private asked = 0;
+  /** `refresh` asks the server again (a clip added since the last GET, or an expiring URL): at most every 30 s. */
+  constructor(private refresh: () => void) {}
+  set(m: VideoUrlMap | undefined) { for (const [id, u] of Object.entries(m ?? {})) this.map.set(id, { url: u.url, until: Date.parse(u.expiresAt) - EARLY }); }
+  url(ref: string) {
+    if (!ref.startsWith('video:')) return '';
+    const u = this.map.get(ref.slice(6)); if (u && u.until > Date.now()) return u.url;
+    if (Date.now() - this.asked > 30_000) { this.asked = Date.now(); this.refresh(); }
+    return '';
+  }
+}

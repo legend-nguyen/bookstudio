@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { onAsk, type Ask } from './ask';
 import { trapKeys } from './Letters';
 
-export function Dialog({ title, onClose, children }: { title: string; onClose?: () => void; children: ReactNode }) {
+export function Dialog({ title, onClose, children, wide }: { title: string; onClose?: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { // focus moves into the dialog (unless an autoFocus field took it) and back to the opener on close
     const prev = document.activeElement as HTMLElement | null;
@@ -12,7 +12,7 @@ export function Dialog({ title, onClose, children }: { title: string; onClose?: 
   }, []);
   return (
     <div className="dlg-bg" onClick={e => { if (e.target === e.currentTarget) onClose?.(); }}>
-      <div ref={ref} className="dlg" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} onKeyDown={e => trapKeys(e, () => onClose?.())}>
+      <div ref={ref} className={wide ? 'dlg wide' : 'dlg'} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} onKeyDown={e => trapKeys(e, () => onClose?.())}>
         <h3>{title}{onClose && <button className="ib" aria-label="Đóng" onClick={onClose}>✕</button>}</h3>
         {children}
       </div>

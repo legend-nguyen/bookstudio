@@ -1,4 +1,4 @@
-import { ASSET_REF, DATA_URL, DocSchema, letterRefs, mapStrings, withoutLetters, type Doc } from '@bs/shared';
+import { ASSET_REF, DATA_URL, DocSchema, letterRefs, mapStrings, videoIds, withoutLetters, type Doc } from '@bs/shared';
 import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
@@ -8,7 +8,9 @@ import { audioIds, keepTracks, readyTracks } from './audio';
 import type { Db, Tx } from './db';
 import { assets, bookMessages, bookRevisions, books, bookShares, bookStats } from './db/schema';
 import { httpError } from './errors';
+import { deleteUnder } from './storage';
 import { publish } from './shares';
+import { storableVideos, videoUrls } from './videos';
 
 const MAX_DOC = 2 * 1024 * 1024, KEEP_REVISIONS = 50;
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -23,8 +25,8 @@ const parse = (raw: unknown): Doc => {
 };
 
 /** A doc as it may be stored: valid, ≤ 2 MB, no data: URLs, every asset ref one of the owner's assets (others become an empty frame)
- *  and every 'audio:' ref one of the owner's ready tracks (others are dropped). */
-async function storableDoc(db: Db, ownerId: string, raw: unknown): Promise<Doc> {
+ *  and every 'audio:' / 'video:' ref one of the owner's ready tracks / clips (others are dropped). */
+async function storableDoc(db: Db, ownerId: string, raw: unknown, bookId?: string): Promise<Doc> {
   let doc = parse(raw);
   if (Object.keys(doc.assets).length) throw httpError(400, 'bad_doc', 'doc.assets phải rỗng: ảnh được lưu riêng.');
   if (Buffer.byteLength(JSON.stringify(doc)) > MAX_DOC) throw httpError(413, 'doc_too_large', 'Sách lớn hơn 2 MB.');
@@ -38,7 +40,8 @@ async function storableDoc(db: Db, ownerId: string, raw: unknown): Promise<Doc> 
   if (known.size !== ids.length) doc = mapStrings(doc, s => (ASSET_REF.test(s) && !known.has(s.slice(6)) ? '' : s)) as Doc;
   // same for songs (deleted, or another account's): a restored revision or another device's copy may still name one.
   // 'local:' refs stay: a guest book keeps them until its songs are moved to the account
-  return keepTracks(doc, await readyTracks(db, ownerId, audioIds(doc)));
+  doc = keepTracks(doc, await readyTracks(db, ownerId, audioIds(doc), false, bookId)); // with bookId: also visitors' voice wishes to it
+  return storableVideos(db, ownerId, doc);
 }
 export const meta = (doc: Doc) => ({ title: doc.cover.title || doc.site.title, themeKey: doc.theme });
 
@@ -89,7 +92,10 @@ export function bookRoutes(app: App) {
 
   const stat = (c: AnyPgColumn) => sql<number>`coalesce(${c}, 0)`.mapWith(Number);
   const counts = { likeCount: stat(bookStats.likeCount), unreadCount: stat(bookStats.unreadCount), pendingCount: stat(bookStats.pendingCount) };
-  app.get('/api/books', auth, async req => db.select({ id: books.id, title: books.title, themeKey: books.themeKey, version: books.version, updatedAt: books.updatedAt, shared: sql<boolean>`coalesce(${bookShares.enabled}, false)`, ...counts })
+  app.get('/api/books', auth, async req => db.select({
+    id: books.id, title: books.title, themeKey: books.themeKey, version: books.version, updatedAt: books.updatedAt, shared: sql<boolean>`coalesce(${bookShares.enabled}, false)`, ...counts,
+    viewCount: stat(bookStats.viewCount), lastViewedAt: bookStats.lastViewedAt, hasPassword: sql<boolean>`${bookShares.passwordHash} is not null`, expiresAt: bookShares.expiresAt,
+  })
     .from(books).leftJoin(bookShares, eq(bookShares.bookId, books.id)).leftJoin(bookStats, eq(bookStats.bookId, books.id)).where(and(eq(books.ownerId, req.user!.id), isNull(books.deletedAt))).orderBy(desc(books.updatedAt)));
 
   // the client sends the theme's default doc: defaultDoc() lives with the themes in apps/web
@@ -100,13 +106,14 @@ export function bookRoutes(app: App) {
     const [b] = await db.select({ id: books.id, version: books.version, doc: books.doc, updatedAt: books.updatedAt, ...counts })
       .from(books).leftJoin(bookStats, eq(bookStats.bookId, books.id)).where(owned(req.user!.id, req.params.id));
     if (!b) throw notFound();
-    return { ...b, assetUrls: await assetUrls(db, storage, req.user!.id, assetIds(b.doc)) }; // one map instead of one request per image
+    // one map instead of one request per image / clip
+    return { ...b, assetUrls: await assetUrls(db, storage, req.user!.id, assetIds(b.doc)), videoUrls: await videoUrls(db, storage, req.user!.id, videoIds(b.doc)) };
   });
 
   app.put('/api/books/:id', { ...docLimit, schema: { params: Params, body: DocBody } }, async (req, reply) => {
     const ifMatch = Number(String(req.headers['if-match'] ?? '').replace(/^W\/|"/g, '') || NaN);
     if (!Number.isInteger(ifMatch)) throw httpError(428, 'version_required', 'Thiếu header If-Match: <version>.');
-    const where = owned(req.user!.id, req.params.id), doc = await storableDoc(db, req.user!.id, req.body.doc);
+    const where = owned(req.user!.id, req.params.id), doc = await storableDoc(db, req.user!.id, req.body.doc, req.params.id);
     const r = await tx(async t => {
       const [cur] = await t.select().from(books).where(where).for('update');
       if (!cur) throw notFound();
@@ -123,6 +130,7 @@ export function bookRoutes(app: App) {
     if (!r.length) throw notFound();
     // no way back from 'Sách của tôi': its images go now (a bucket error only leaves orphans for the daily gc)
     await deleteBookImages(db, storage, req.user!.id, req.params.id).catch(e => req.log.error(e));
+    if (storage) await deleteUnder(storage, `shares/${req.user!.id}/${req.params.id}/`).catch(e => req.log.error(e)); // its link-preview image
     return reply.code(204).send();
   });
 
@@ -135,7 +143,7 @@ export function bookRoutes(app: App) {
 
   // the losing side of a save conflict, kept so neither copy is lost
   app.post('/api/books/:id/revisions', { ...docLimit, schema: { params: Params, body: DocBody } }, async (req, reply) => {
-    const where = owned(req.user!.id, req.params.id), doc = await storableDoc(db, req.user!.id, req.body.doc);
+    const where = owned(req.user!.id, req.params.id), doc = await storableDoc(db, req.user!.id, req.body.doc, req.params.id);
     const r = await tx(async t => {
       const [cur] = await t.select({ id: books.id, version: books.version }).from(books).where(where);
       if (!cur) throw notFound();

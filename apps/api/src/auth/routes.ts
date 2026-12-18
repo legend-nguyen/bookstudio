@@ -3,7 +3,8 @@ import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { App } from '../app';
 import { httpError } from '../errors';
-import { bookMessages, bookStats, sessions, userLikeSets, users } from '../db/schema';
+import { dropBookLetters } from '../audio';
+import { bookMessages, books, bookStats, sessions, userLikeSets, users } from '../db/schema';
 import { deleteLetters } from '../letters';
 import { deleteUnder } from '../storage';
 import { SESSION_COOKIE, createSession, hashToken, loadSessionUser, setSessionCookie } from './sessions';
@@ -87,14 +88,17 @@ export function authRoutes(app: App, google: GoogleClient) {
   // account deletion: FK cascades remove sessions, books, revisions, shares, stats, likes, assets and their blobs, audio_tracks
   app.delete('/api/me', { onRequest: app.requireUser }, async (req, reply) => {
     const id = req.user!.id;
-    if (app.storage) { await deleteUnder(app.storage, `audio/${id}/`); await deleteUnder(app.storage, `images/${id}/`); } // the bucket first: once the rows are gone nothing names these objects (audio:gc would still find them)
-    await app.tx(async t => {
+    if (app.storage) { await deleteUnder(app.storage, `audio/${id}/`); await deleteUnder(app.storage, `voice/${id}/`); await deleteUnder(app.storage, `images/${id}/`); await deleteUnder(app.storage, `video/${id}/`); await deleteUnder(app.storage, `shares/${id}/`); } // the bucket first: once the rows are gone nothing names these objects (audio:gc would still find them)
+    const keys = await app.tx(async t => {
       // their likes leave the counters with them; ids of deleted books simply match no row
       await t.update(bookStats).set({ likeCount: sql`greatest(${bookStats.likeCount} - 1, 0)`, updatedAt: sql`now()` })
         .where(sql`${bookStats.bookId} in (select unnest(${userLikeSets.bookIds}) from ${userLikeSets} where ${userLikeSets.userId} = ${id})`);
-      await deleteLetters(t, eq(bookMessages.senderId, id)); // fixes other books' counters and strips their bubbles first
+      await deleteLetters(t, eq(bookMessages.senderId, id)); // fixes other books' counters and strips their bubbles first; their clips are under voice/<id>/
+      const keys = await dropBookLetters(t, sql`select ${books.id} from ${books} where ${books.ownerId} = ${id}`); // visitors' voice wishes to their books
       await t.delete(users).where(eq(users.id, id));
+      return keys;
     });
+    if (app.storage) await app.storage.delete(keys).catch((e: unknown) => req.log.warn({ err: e }, 'voice wishes left for audio:gc'));
     return reply.clearCookie(SESSION_COOKIE, { path: '/' }).code(204).send();
   });
 }

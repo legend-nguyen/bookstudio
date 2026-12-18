@@ -1,30 +1,46 @@
-// Phase 14b: the account's uploaded music. Metadata in audio_tracks (Postgres); the bytes in the bucket (storage.ts),
+// Phase 14b: the account's uploaded music (and phase 20a voice notes: kind 'voice', own quota, no rights checkbox). Metadata in audio_tracks (Postgres); the bytes in the bucket (storage.ts),
 // uploaded and fetched by the browser itself through presigned URLs.
-import { AUDIO_EXT, AUDIO_LIMITS, mapTracks, quotaError, sniffAudio, trackLimitError, trackRefs, trackUsage, type AudioMime, type Doc, type TrackRef } from '@bs/shared';
-import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, sql, type SQL } from 'drizzle-orm';
+import { AUDIO_EXT, limitsOf, mapTracks, quotaError, sniffAudio, trackLimitError, trackRefs, trackUsage, type AudioMime, type Doc, type TrackRef } from '@bs/shared';
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import type { App } from './app';
 import { notFound, Params, UUID } from './books';
 import type { Db, Tx } from './db';
-import { audioTracks, books, bookShares } from './db/schema';
+import { audioTracks, bookMessages, books, bookShares } from './db/schema';
 import { httpError } from './errors';
 import { AUDIO_CACHE, sweepOrphans, type BucketStorage } from './storage';
 import { lockOwner } from './assets';
+import { deleteLetters } from './letters';
 
 const SNIFF = 64 * 1024;
 const MIMES = Object.keys(AUDIO_EXT) as [AudioMime, ...AudioMime[]];
 const ref = (id: string): TrackRef => `audio:${id}`;
 type Row = typeof audioTracks.$inferSelect;
-const view = (a: Row) => ({ ref: ref(a.id), id: a.id, title: a.title, artist: a.artist, durationMs: a.durationMs, bytes: a.bytes, gainDb: a.gainDb, rightsConfirmed: !!a.rightsConfirmedAt, status: a.status });
+const view = (a: Row) => ({ ref: ref(a.id), id: a.id, title: a.title, artist: a.artist, durationMs: a.durationMs, bytes: a.bytes, gainDb: a.gainDb, rightsConfirmed: !!a.rightsConfirmedAt, status: a.status, kind: a.kind, peaks: a.peaks });
+/** Playable from a share link: music needs the rights checkbox, a voice note is the owner's own recording. */
+export const shareable = () => or(isNotNull(audioTracks.rightsConfirmedAt), eq(audioTracks.kind, 'voice'));
 
 /** Ids of the doc's 'audio:' refs. */
 export const audioIds = (doc: Doc) => [...trackRefs(doc)].flatMap(r => (r.startsWith('audio:') ? [r.slice(6)] : []));
-/** Which of `ids` are ready tracks of `owner` (also rights-confirmed when `confirmed`). `owner` may be a subquery. */
-export async function readyTracks(db: Db | Tx, owner: string | SQL, ids: string[], confirmed = false) {
+/** Clips of the voice wishes (phase 20b) a book may show: letters to it whose sender allowed them in public. `book` may be a column. */
+export const wishClips = (book: string | SQL | AnyPgColumn) => sql`${audioTracks.id} in (select ${bookMessages.voiceId} from ${bookMessages} where ${bookMessages.bookId} = ${book} and ${bookMessages.allowPublic})`;
+/** Which of `ids` are ready tracks of `owner` (also shareable when `confirmed`), or with `bookId` voice wishes to that book. `owner` may be a subquery. */
+export async function readyTracks(db: Db | Tx, owner: string | SQL, ids: string[], confirmed = false, bookId?: string) {
   if (!ids.length) return new Set<string>();
   const rows = await db.select({ id: audioTracks.id }).from(audioTracks).where(and(
-    eq(audioTracks.ownerId, owner), inArray(audioTracks.id, ids), eq(audioTracks.status, 'ready'), confirmed ? isNotNull(audioTracks.rightsConfirmedAt) : undefined));
+    bookId ? or(eq(audioTracks.ownerId, owner), wishClips(bookId)) : eq(audioTracks.ownerId, owner), inArray(audioTracks.id, ids), eq(audioTracks.status, 'ready'), confirmed ? shareable() : undefined));
   return new Set(rows.map(r => r.id));
+}
+/** A voice wish's clip goes with its letter (rows already deleted, so the FK no longer points at it); returns the bucket keys to delete. */
+export async function dropClips(t: Db | Tx, ids: (string | null)[]) {
+  const v = ids.filter((i): i is string => !!i);
+  return v.length ? (await t.delete(audioTracks).where(inArray(audioTracks.id, v)).returning({ k: audioTracks.storageKey })).map(r => r.k) : [];
+}
+/** Letters (and their clips) of books about to be hard-deleted: the FK cascade would leave the senders' clips behind. Returns the bucket keys. */
+export async function dropBookLetters(t: Db | Tx, bookIds: SQL) {
+  const rows = await t.delete(bookMessages).where(sql`${bookMessages.bookId} in (${bookIds})`).returning({ v: bookMessages.voiceId });
+  return dropClips(t, rows.map(r => r.v));
 }
 /** The doc without 'audio:' refs outside `keep` and, when `local`, without the guest's 'local:' refs. Same object when nothing goes. */
 export const keepTracks = (doc: Doc, keep: Set<string>, local = false) =>
@@ -33,17 +49,20 @@ export const keepTracks = (doc: Doc, keep: Set<string>, local = false) =>
 const usage = (t: Db | Tx, where: SQL | undefined) => t.select({ count: sql<number>`count(*)`.mapWith(Number), bytes: sql<number>`coalesce(sum(${audioTracks.bytes}), 0)`.mapWith(Number) })
   .from(audioTracks).where(where).then(r => r[0]!);
 
-/** npm run audio:gc — 'pending' rows older than 1 h (their presigned PUT expired long ago) and objects under audio/ that no row names. */
+/** npm run audio:gc — 'pending' rows older than 1 h (their presigned PUT expired long ago) and objects under audio/ and voice/ that no row names. */
 export async function gcAudio(db: Db, storage: BucketStorage) {
   const stale = await db.delete(audioTracks).where(and(eq(audioTracks.status, 'pending'), lt(audioTracks.createdAt, sql`now() - interval '1 hour'`)))
     .returning({ key: audioTracks.storageKey });
   await storage.delete(stale.map(r => r.key));
-  const orphans = await sweepOrphans(storage, 'audio/', async b => (await db.select({ k: audioTracks.storageKey }).from(audioTracks).where(inArray(audioTracks.storageKey, b))).map(r => r.k));
+  const named = async (b: string[]) => (await db.select({ k: audioTracks.storageKey }).from(audioTracks).where(inArray(audioTracks.storageKey, b))).map(r => r.k);
+  const orphans = await sweepOrphans(storage, 'audio/', named) + await sweepOrphans(storage, 'voice/', named);
   return { pending: stale.length, orphans };
 }
 
 const title = z.string().trim().min(1).max(120), artist = z.string().trim().max(120).nullish().transform(s => s || null);
-const UploadBody = z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/), bytes: z.number().int().positive(), mime: z.enum(MIMES), durationMs: z.number().int().positive(), title, artist });
+const Kind = z.enum(['music', 'voice']).default('music');
+const UploadBody = z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/), bytes: z.number().int().positive(), mime: z.enum(MIMES), durationMs: z.number().int().positive(), title, artist,
+  kind: Kind, peaks: z.array(z.number().int().min(0).max(1000)).length(64).optional() });
 const PatchBody = z.object({ title: title.optional(), artist: artist.optional(), gainDb: z.number().min(-24).max(24).nullable().optional(), rightsConfirmed: z.boolean().optional() });
 
 export function audioRoutes(app: App) {
@@ -53,23 +72,28 @@ export function audioRoutes(app: App) {
   const mine = (userId: string, id: string) => { if (!UUID.test(id)) throw notFound(); return and(eq(audioTracks.id, id), eq(audioTracks.ownerId, userId)); };
   const one = async (userId: string, id: string) => { const [a] = await db.select().from(audioTracks).where(mine(userId, id)); if (!a) throw notFound(); return a; };
 
-  app.get('/api/audio', auth, async req => ({
-    tracks: (await db.select().from(audioTracks).where(and(eq(audioTracks.ownerId, req.user!.id), eq(audioTracks.status, 'ready'))).orderBy(desc(audioTracks.createdAt))).map(view),
-    used: await usage(db, eq(audioTracks.ownerId, req.user!.id)), // pending uploads count too
-    limits: AUDIO_LIMITS.account,
-  }));
+  app.get('/api/audio', { ...auth, schema: { querystring: z.object({ kind: Kind }) } }, async req => {
+    const owner = and(eq(audioTracks.ownerId, req.user!.id), eq(audioTracks.kind, req.query.kind));
+    return {
+      tracks: (await db.select().from(audioTracks).where(and(owner, eq(audioTracks.status, 'ready'))).orderBy(desc(audioTracks.createdAt))).map(view),
+      used: await usage(db, owner), // pending uploads count too
+      limits: limitsOf(req.query.kind).account,
+    };
+  });
 
   app.post('/api/audio/uploads', { ...auth, config: { rateLimit: { max: 30, timeWindow: '1 minute' } }, schema: { body: UploadBody } }, async (req, reply) => {
     const b = req.body, userId = req.user!.id, s = bucket();
-    const tooBig = trackLimitError(b.bytes, b.durationMs);
+    const tooBig = trackLimitError(b.bytes, b.durationMs, b.kind);
     if (tooBig) throw httpError(413, 'track_too_large', tooBig);
     const r = await tx(async t => {
       await lockOwner(t, userId);
       const [dup] = await t.select().from(audioTracks).where(and(eq(audioTracks.ownerId, userId), eq(audioTracks.sha256, b.sha256)));
+      // shortcut: the same bytes uploaded once as music and once as voice share one row (the first kind wins); fine for real recordings
       if (dup?.status === 'ready') return { id: dup.id, existing: true as const };
-      const quota = quotaError(await usage(t, and(eq(audioTracks.ownerId, userId), dup ? ne(audioTracks.id, dup.id) : undefined)), b.bytes, AUDIO_LIMITS.account);
+      const quota = quotaError(await usage(t, and(eq(audioTracks.ownerId, userId), eq(audioTracks.kind, b.kind), dup ? ne(audioTracks.id, dup.id) : undefined)), b.bytes, limitsOf(b.kind).account, b.kind === 'voice' ? 'lời nhắn' : 'bài');
       if (quota) throw httpError(413, 'audio_quota', quota);
-      const row = { mime: b.mime, bytes: b.bytes, durationMs: b.durationMs, title: b.title, artist: b.artist, storageKey: `audio/${userId}/${b.sha256}.${AUDIO_EXT[b.mime]}` };
+      const row = { mime: b.mime, bytes: b.bytes, durationMs: b.durationMs, title: b.title, artist: b.artist, kind: b.kind, peaks: b.peaks ?? null,
+        storageKey: `${b.kind === 'voice' ? 'voice' : 'audio'}/${userId}/${b.sha256}.${AUDIO_EXT[b.mime]}` };
       if (dup) { await t.update(audioTracks).set(row).where(eq(audioTracks.id, dup.id)); return { id: dup.id, key: row.storageKey }; } // an unfinished earlier try
       const [a] = await t.insert(audioTracks).values({ ownerId: userId, sha256: b.sha256, ...row }).returning({ id: audioTracks.id });
       return { id: a!.id, key: row.storageKey };
@@ -94,9 +118,13 @@ export function audioRoutes(app: App) {
     return view(r!);
   });
 
+  // the owner's tracks, and the voice wishes their books show (a visitor's clip, played in the editor)
   app.get('/api/audio/:id/url', { ...auth, schema: { params: Params } }, async (req, reply) => {
-    const a = await one(req.user!.id, req.params.id), s = bucket();
-    if (a.status !== 'ready') throw notFound();
+    if (!UUID.test(req.params.id)) throw notFound();
+    const uid = req.user!.id, s = bucket();
+    const [a] = await db.select().from(audioTracks).where(and(eq(audioTracks.id, req.params.id), or(eq(audioTracks.ownerId, uid),
+      wishClips(sql`any(select ${books.id} from ${books} where ${books.ownerId} = ${uid} and ${books.deletedAt} is null)`))));
+    if (a?.status !== 'ready') throw notFound();
     reply.header('Cache-Control', 'no-store');
     return { ...(await s.presignGet(a.storageKey)), title: a.title, artist: a.artist, gainDb: a.gainDb };
   });
@@ -133,6 +161,7 @@ export function audioRoutes(app: App) {
         if (doc !== b.doc) await t.update(books).set({ doc, version: b.version + 1, updatedAt: sql`now()` }).where(eq(books.id, b.id));
         if (pub !== b.pub) await t.update(bookShares).set({ publishedDoc: pub, updatedAt: sql`now()` }).where(eq(bookShares.bookId, b.id));
       }
+      await deleteLetters(t, eq(bookMessages.voiceId, a.id)); // a voice wish sent with it: its body may be empty, so the letter goes too
       await t.delete(audioTracks).where(eq(audioTracks.id, a.id));
       return a.storageKey;
     });

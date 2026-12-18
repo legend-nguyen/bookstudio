@@ -11,6 +11,9 @@ Uploaded songs: bytes only in the S3-compatible bucket (`S3_*` in .env, presigne
 Images (phase 15a): normalized to WebP in the browser (core/images/normalize, ≤1600 px + 320 px thumb), bytes in the bucket under
 `images/<owner>/<id>/{full,thumb}.webp`, metadata in `assets` (status pending→ready, IMAGE_QUOTA_MB); no image bytes in Postgres (15b moved `asset_blobs` to the bucket and dropped it).
 Guest images live in IndexedDB `assets`; guest docs hold no base64 (old data URLs are migrated on load, same ids).
+Video clips (phase 21a, signed in only): trimmed + converted in the browser (core/video, Mediabunny lazy chunk) to fast-start MP4 H.264 ≤ 720p, bytes in the bucket
+`video/<owner>/<id>.mp4`, metadata in `video_clips` (≤ 10 clips / 150 MB); elements `{type:'video', src:'video:<id>', poster:'asset:<id>'}`; share links only get rights-confirmed clips.
+Playback (21b): core/video/player.ts plays the first 'visible' clip of the open spread muted (one <video> at a time, frames composited onto the page surface at ≤ 24 fps, page kept 1×, released on turn / hidden tab / edit mode / data saver); a click opens the lightbox with sound.
 
 ## Repo (npm workspaces)
 ```

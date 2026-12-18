@@ -44,7 +44,7 @@ describe('books CRUD', () => {
     const { call } = await signIn(app, 'a');
     const id = await createBook(call);
     const list = (await call({ url: '/api/books' })).json();
-    expect(list).toEqual([{ id, title: 'Bìa sách', themeKey: 'playroom', version: 1, updatedAt: expect.any(String), shared: false, likeCount: 0, unreadCount: 0, pendingCount: 0 }]);
+    expect(list).toEqual([{ id, title: 'Bìa sách', themeKey: 'playroom', version: 1, updatedAt: expect.any(String), shared: false, likeCount: 0, unreadCount: 0, pendingCount: 0, viewCount: 0, lastViewedAt: null, hasPassword: false, expiresAt: null }]);
     const got = (await call({ url: `/api/books/${id}` })).json();
     expect(got).toMatchObject({ id, version: 1, likeCount: 0 });
     expect(got.doc).toEqual(parseDoc(defaultDoc()));
@@ -252,7 +252,7 @@ describe('share links', () => {
     expect((await call({ url: '/api/books' })).json()[0].shared).toBe(true);
     const pub = await view(`/api/s/${t}`);
     expect(pub.headers['x-robots-tag']).toBe('noindex');
-    expect(Object.keys(pub.json())).toEqual(['title', 'themeKey', 'doc', 'publishedAt', 'like', 'mailbox', 'assetUrls']);
+    expect(Object.keys(pub.json())).toEqual(['title', 'themeKey', 'doc', 'publishedAt', 'like', 'mailbox', 'assetUrls', 'videoUrls']);
     expect((pub.json().doc.pages as Pg[]).map(p => p.id)).toEqual(doc.pages.filter(p => !p.shareHidden).map(p => p.id));
     expect(pub.body).not.toContain(hidden);
     const img = await view(`/api/s/${t}/assets/${shown}`);

@@ -1,38 +1,54 @@
 // Phase 9d: link sharing of a published snapshot (book_shares). Viewers only ever get published_doc, never books.doc.
+// Phase 16: optional password and expiry, checked for every /api/s/:token/* route by one preHandler; a view counter.
 import { randomBytes } from 'node:crypto';
-import { publishedDoc, type Doc } from '@bs/shared';
-import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { publishedDoc, videoIds, type Doc } from '@bs/shared';
+import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { App } from './app';
 import { assetIds, assetUrls, sendAsset, SizeQuery } from './assets';
-import { audioIds, keepTracks, readyTracks } from './audio';
+import { audioIds, keepTracks, readyTracks, shareable, wishClips } from './audio';
 import { meta, notFound, owned, Params, UUID } from './books';
 import type { Tx } from './db';
 import { assets, audioTracks, bookShares, bookStats, books } from './db/schema';
+import { loadSessionUser } from './auth/sessions';
+import { httpError } from './errors';
 import { letterRoutes } from './letters';
 import { likeRoutes } from './likes/likes';
+import { preview, previewRoutes } from './sharePreview';
+import { storableVideos, videoUrls } from './videos';
+import { decodeViewed, encodeUnlock, encodeViewed, hashPassword, takeView, tokenHash, unlockCookie, unlockValid, verifyPassword, VIEW_COOKIE } from './shareCookies';
+
+declare module 'fastify' {
+  /** Set by the share gate on every /api/s/:token/* route (except /unlock). */
+  interface FastifyRequest { share: { bookId: string; ownerId: string } | null }
+}
 
 const TOKEN = /^[\w-]{16,64}$/;
 const newToken = () => randomBytes(16).toString('base64url');
 const publicLimit = (max: number) => ({ rateLimit: { max, timeWindow: '1 minute' } });
+const DAY = 86_400_000, UNLOCK_DAYS = 7, MAX_FAILS = 5, FAIL_WINDOW = 10 * 60_000;
+const GATED = /^\/api\/s\/:token(?:\/|$)/;
+const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|headless|lighthouse|python|curl|wget|httpclient|axios|node-fetch|go-http/i;
 
 /** Copies `doc` into the share: hidden pages removed, and uploaded songs whose rights the owner has not confirmed (and
- *  device-local guest songs) left out — those pages fall back to the playlist / theme music. `auto`: only when the share
- *  auto-updates (after a save). */
+ *  device-local guest songs) left out — those pages fall back to the playlist / theme music; video clips without the rights
+ *  checkbox are left out with their element. `auto`: only when the share auto-updates (after a save). */
 export async function publish(t: Tx, bookId: string, doc: Doc, version: number, auto = false) {
   const pub = publishedDoc(doc), owner = sql`(select ${books.ownerId} from ${books} where ${books.id} = ${bookId})`;
-  return t.update(bookShares).set({ publishedDoc: keepTracks(pub, await readyTracks(t, owner, audioIds(pub), true), true), publishedVersion: version, publishedAt: sql`now()`, updatedAt: sql`now()` })
+  const shared = await storableVideos(t, owner, keepTracks(pub, await readyTracks(t, owner, audioIds(pub), true, bookId), true), true);
+  return t.update(bookShares).set({ publishedDoc: shared, publishedVersion: version, publishedAt: sql`now()`, updatedAt: sql`now()` })
     .where(and(eq(bookShares.bookId, bookId), auto ? eq(bookShares.autoUpdate, true) : undefined));
 }
 
-export function shareRoutes(app: App) {
+export function shareRoutes(app: App, site: { indexHtml?: string; ogDefault?: Uint8Array } = {}) {
   const { db, tx, config } = app;
   const auth = { onRequest: app.requireUser };
 
   /** The owner's view of a share; a book never shared reads as disabled with no link. */
   async function state(userId: string, id: string) {
-    const [r] = await db.select({ version: books.version, s: bookShares }).from(books)
-      .leftJoin(bookShares, eq(bookShares.bookId, books.id)).where(owned(userId, id));
+    const [r] = await db.select({ version: books.version, s: bookShares, views: bookStats.viewCount, lastViewedAt: bookStats.lastViewedAt }).from(books)
+      .leftJoin(bookShares, eq(bookShares.bookId, books.id)).leftJoin(bookStats, eq(bookStats.bookId, books.id)).where(owned(userId, id));
     if (!r) throw notFound();
     const s = r.s;
     return {
@@ -40,6 +56,9 @@ export function shareRoutes(app: App) {
       publishedVersion: s?.publishedVersion ?? null, publishedAt: s?.publishedAt ?? null,
       hasUnpublishedChanges: !!s && r.version > (s.publishedVersion ?? 0),
       guestbookEnabled: !!s?.guestbookEnabled, guestbookAutoApprove: !!s?.guestbookAutoApprove,
+      hasPassword: !!s?.passwordHash, expiresAt: s?.expiresAt ?? null, viewCount: r.views ?? 0, lastViewedAt: r.lastViewedAt ?? null,
+      // what chat apps show for the link (phase 17); ogHash: the cover+title of the current preview image
+      og: s && preview(config.APP_ORIGIN, s.token, s.enabled && s.publishedDoc && !s.passwordHash && !(s.expiresAt && +s.expiresAt <= Date.now()) ? { doc: s.publishedDoc, ogVersion: s.ogVersion } : null), ogHash: s?.ogHash ?? null,
     };
   }
   /** Locks the owned book; the share row may not exist yet. */
@@ -55,15 +74,21 @@ export function shareRoutes(app: App) {
   app.put('/api/books/:id/share', {
     ...auth, schema: {
       params: Params,
-      body: z.object({ enabled: z.boolean().optional(), autoUpdate: z.boolean().optional(), guestbookEnabled: z.boolean().optional(), guestbookAutoApprove: z.boolean().optional() }),
+      body: z.object({
+        enabled: z.boolean().optional(), autoUpdate: z.boolean().optional(), guestbookEnabled: z.boolean().optional(), guestbookAutoApprove: z.boolean().optional(),
+        password: z.string().min(4).max(128).nullable().optional(), // null removes it
+        expiresAt: z.iso.datetime({ offset: true }).nullable().optional(), // an instant; a past one is allowed (the link reads as expired)
+      }),
     },
   }, async req => {
-    const { enabled, autoUpdate, guestbookEnabled, guestbookAutoApprove } = req.body;
+    const { enabled, autoUpdate, guestbookEnabled, guestbookAutoApprove, password, expiresAt } = req.body;
+    const passwordHash = password === undefined ? undefined : password && await hashPassword(password); // outside the transaction: argon2 takes a while
     await tx(async t => {
       const { b, s } = await lock(t, req.user!.id, req.params.id);
-      const flags = { autoUpdate, guestbookEnabled, guestbookAutoApprove };
-      if (!s) await t.insert(bookShares).values({ bookId: b.id, token: newToken(), enabled: !!enabled, ...flags });
-      else await t.update(bookShares).set({ enabled, ...flags, updatedAt: sql`now()` }).where(eq(bookShares.bookId, b.id));
+      const flags = { autoUpdate, guestbookEnabled, guestbookAutoApprove, passwordHash, expiresAt: expiresAt === undefined ? undefined : expiresAt === null ? null : new Date(expiresAt) };
+      // any password change (set, change, remove) voids every unlock cookie
+      if (!s) await t.insert(bookShares).values({ bookId: b.id, token: newToken(), enabled: !!enabled, ...flags, passwordVersion: passwordHash ? 1 : 0 });
+      else await t.update(bookShares).set({ enabled, ...flags, passwordVersion: passwordHash === undefined ? undefined : sql`${bookShares.passwordVersion} + 1`, updatedAt: sql`now()` }).where(eq(bookShares.bookId, b.id));
       // first enable publishes; so does switching auto-update on (the share is then current)
       if ((enabled && !s?.publishedDoc) || (autoUpdate && !s?.autoUpdate)) await publish(t, b.id, b.doc, b.version);
     });
@@ -94,6 +119,62 @@ export function shareRoutes(app: App) {
     return and(eq(bookShares.token, token), eq(bookShares.enabled, true), isNotNull(bookShares.publishedDoc), isNull(books.deletedAt));
   };
   const TokenParams = z.object({ token: z.string() });
+  const secret = config.LIKE_COOKIE_SECRET;
+
+  /** enabled → not expired (410) → unlocked or the owner (401). The errors say nothing about the book. */
+  async function gate(req: FastifyRequest, reply: FastifyReply, token: string) {
+    reply.header('X-Robots-Tag', 'noindex').header('Cache-Control', 'no-store');
+    const [s] = await db.select({
+      bookId: books.id, ownerId: books.ownerId, hash: bookShares.passwordHash, version: bookShares.passwordVersion,
+      expired: sql<boolean>`coalesce(${bookShares.expiresAt} <= now(), false)`,
+    }).from(bookShares).innerJoin(books, eq(books.id, bookShares.bookId)).where(live(token));
+    if (!s) throw notFound();
+    if (s.expired) throw httpError(410, 'expired', 'Link đã hết hạn.');
+    return s;
+  }
+  app.decorateRequest('share', null);
+  app.addHook('preHandler', async (req, reply) => {
+    const route = req.routeOptions.url;
+    if (!route || !GATED.test(route) || route === '/api/s/:token/unlock') return;
+    const token = (req.params as { token: string }).token, s = await gate(req, reply, token);
+    if (s.hash && !unlockValid(req.cookies[unlockCookie(token)], secret, token, s.version)
+      && (await loadSessionUser(db, req, reply, config.COOKIE_SECURE))?.id !== s.ownerId) throw httpError(401, 'password_required', 'Cần mật khẩu để mở link này.');
+    req.share = { bookId: s.bookId, ownerId: s.ownerId };
+  });
+
+  // shortcut: in-process memory (lost on restart, per instance), like the likes' takeFlip; move to a shared store if the API runs on several instances.
+  const fails = new Map<string, number[]>();
+  const failsOf = (k: string, now = Date.now()) => {
+    if (fails.size > 10_000) for (const [key, v] of fails) if (v.at(-1)! < now - FAIL_WINDOW) fails.delete(key);
+    const v = (fails.get(k) ?? []).filter(t => t > now - FAIL_WINDOW);
+    fails.set(k, v);
+    return v;
+  };
+  app.post('/api/s/:token/unlock', { config: publicLimit(30), schema: { params: TokenParams, body: z.object({ password: z.string().max(128) }) } }, async (req, reply) => {
+    const { token } = req.params, s = await gate(req, reply, token);
+    if (!s.hash) return reply.code(204).send();
+    const tries = failsOf(`${req.ip} ${s.bookId}`); // the book, not the token: rotating the link must not reset the count
+    if (tries.length >= MAX_FAILS) throw httpError(429, 'too_many_attempts', 'Bạn đã nhập sai quá nhiều lần. Hãy thử lại sau 10 phút.');
+    if (!await verifyPassword(s.hash, req.body.password)) { tries.push(Date.now()); throw httpError(401, 'wrong_password', 'Mật khẩu chưa đúng.'); }
+    reply.setCookie(unlockCookie(token), encodeUnlock({ tokenHash: tokenHash(token), passwordVersion: s.version, exp: Date.now() + UNLOCK_DAYS * DAY }, secret),
+      { path: '/', httpOnly: true, sameSite: 'lax', secure: config.COOKIE_SECURE, maxAge: UNLOCK_DAYS * 86_400 });
+    return reply.code(204).send();
+  });
+
+  // the shared viewer calls this once the page has been visible for 3 s; one count per browser per book per 24 h (bs_viewed)
+  app.post('/api/s/:token/view', { config: publicLimit(30), schema: { params: TokenParams } }, async (req, reply) => {
+    const { bookId, ownerId } = req.share!, ua = req.headers['user-agent'] ?? '';
+    if (!ua || BOT_UA.test(ua) || (await loadSessionUser(db, req, reply, config.COOKIE_SECURE))?.id === ownerId) return reply.code(204).send();
+    const jar = decodeViewed(req.cookies[VIEW_COOKIE], secret);
+    if (!takeView(jar, bookId)) return reply.code(204).send();
+    // shortcut: a script without cookies counts every call (30/min/IP); add a per-IP cap if views ever rank books.
+    await db.insert(bookStats).values({ bookId, viewCount: 1, lastViewedAt: sql`now()` })
+      .onConflictDoUpdate({ target: bookStats.bookId, set: { viewCount: sql`${bookStats.viewCount} + 1`, lastViewedAt: sql`now()` } });
+    reply.setCookie(VIEW_COOKIE, encodeViewed(jar, secret), { path: '/api/s', httpOnly: true, sameSite: 'lax', secure: config.COOKIE_SECURE, maxAge: 86_400 });
+    return reply.code(204).send();
+  });
+
+  previewRoutes(app, state, site);
   const likes = likeRoutes(app, live);
   letterRoutes(app, live);
 
@@ -107,17 +188,18 @@ export function shareRoutes(app: App) {
       .from(bookShares).innerJoin(books, eq(books.id, bookShares.bookId)).leftJoin(bookStats, eq(bookStats.bookId, books.id)).where(live(req.params.token));
     if (!s?.doc) throw notFound();
     return { ...meta(s.doc), doc: s.doc, publishedAt: s.publishedAt, like: likes.view(user, jar, s), mailbox: { guestbookEnabled: s.guestbookEnabled, publicCount: s.publicCount },
-      assetUrls: await assetUrls(db, app.storage, s.ownerId, assetIds(s.doc)) }; // published_doc's images only
+      assetUrls: await assetUrls(db, app.storage, s.ownerId, assetIds(s.doc)), // published_doc's images only
+      videoUrls: await videoUrls(db, app.storage, req.share!.ownerId, videoIds(s.doc), true) }; // and its clips whose rights are (still) confirmed
   });
 
-  // a song of the published copy: ready, rights confirmed, owned by the book's owner; anything else is the same 404
+  // a song of the published copy: ready, rights confirmed (or a voice note), owned by the book's owner or a voice wish to this book; anything else is the same 404
   app.get('/api/s/:token/audio/:trackId/url', { config: publicLimit(120), schema: { params: TokenParams.extend({ trackId: z.string() }) } }, async (req, reply) => {
     reply.header('X-Robots-Tag', 'noindex').header('Cache-Control', 'no-store');
     const { trackId } = req.params;
     if (!app.storage || !UUID.test(trackId)) throw notFound();
     const [a] = await db.select({ key: audioTracks.storageKey, title: audioTracks.title, artist: audioTracks.artist, gainDb: audioTracks.gainDb }).from(bookShares)
       .innerJoin(books, eq(books.id, bookShares.bookId))
-      .innerJoin(audioTracks, and(eq(audioTracks.id, trackId), eq(audioTracks.ownerId, books.ownerId), eq(audioTracks.status, 'ready'), isNotNull(audioTracks.rightsConfirmedAt)))
+      .innerJoin(audioTracks, and(eq(audioTracks.id, trackId), or(eq(audioTracks.ownerId, books.ownerId), wishClips(books.id)), eq(audioTracks.status, 'ready'), shareable()))
       .where(and(live(req.params.token), sql`strpos(${bookShares.publishedDoc}::text, ${`"audio:${trackId}"`}) > 0`));
     if (!a) throw notFound();
     return { ...(await app.storage.presignGet(a.key)), title: a.title, artist: a.artist, gainDb: a.gainDb };

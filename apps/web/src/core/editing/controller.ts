@@ -4,13 +4,14 @@
 // written straight into the stage DOM registered by <Stage>; React catches up on pointerup with engine.commit().
 import * as THREE from 'three';
 import { z } from 'zod';
-import { COVER_H, PX, PY, SITE_BRAND, clamp, debounce, deepClone, hitTest, isUpload, parseDoc, trackRefs, uid, type Element, type Surface, type Toy } from '@bs/shared';
+import { COVER_H, PX, PY, SITE_BRAND, clamp, debounce, deepClone, hitTest, isUpload, parseDoc, trackRefs, uid, type Element, type ImageCrop, type ImageElement, type Surface, type Toy } from '@bs/shared';
 import type { Engine, Tab, UploadJob } from '../engine';
 import { fmtBytes, ImageError, normalizeImage } from '../images/normalize';
 import { ApiError } from '../../store/api';
 import { downloadJSON } from '../../store/IndexedDbDocStore';
 import { THEMES } from '../../themes';
 import { ask } from '../../ui/ask';
+import { useUi } from '../../ui/store';
 import { ELEMENT_TYPES, newElement, newPage, type ElementKind, type ElementOverrides } from '../templates';
 import { moveBox, resizeBox, rotateTo, type Guides, type Handle } from './math';
 
@@ -21,6 +22,8 @@ export interface StageRefs { el: HTMLElement; hov: HTMLElement; guides: HTMLElem
 interface Drag { surf: string; mode: 'move' | 'rot' | 'size'; h: Handle | null; x0: number; y0: number; el0: Element; moved: boolean }
 
 export const TEXTY = new Set<Element['type']>(['text', 'button', 'bubble']);
+/** A real photo (uploaded / linked), the only image that can be reframed and filtered. */
+export const isPhoto = (el: Element): el is ImageElement => el.type === 'image' && !!el.src && !el.src.startsWith('art:');
 export const surfH = (id: string) => id === 'cover' ? COVER_H : PY;
 export const boxStyle = (el: Pick<Element, 'x' | 'y' | 'w' | 'h' | 'rot'>) => ({ left: el.x + 'px', top: el.y + 'px', width: el.w + 'px', height: el.h + 'px', transform: `rotate(${el.rot || 0}deg)` });
 
@@ -34,7 +37,7 @@ export function chipStyle(el: Element) {
 // toolbox payload ('application/x-pb'): it may come from another window, so it is validated
 const SpecSchema = z.object({
   kind: z.enum(Object.keys(ELEMENT_TYPES) as [ElementKind, ...ElementKind[]]),
-  o: z.object({ src: z.string(), shape: z.string(), color: z.string(), color2: z.string() }).partial().optional(),
+  o: z.object({ src: z.string(), shape: z.string(), color: z.string(), color2: z.string(), poster: z.string(), durationMs: z.number().int().min(0).max(60_000), w: z.number().int().min(20).max(2000), h: z.number().int().min(20).max(2000) }).partial().optional(),
 });
 export const parseSpec = (raw: string): AddSpec | null => { try { return SpecSchema.parse(JSON.parse(raw)); } catch { return null; } };
 
@@ -99,6 +102,8 @@ export class EditorController {
   data(id = this.sel.surf): Surface | null { return id ? this.engine.book.data(id) ?? null : null; }
   selEl(): Element | null { return this.data()?.elements.find(e => e.id === this.sel.id) ?? null; }
   changed(surf = this.sel.surf) { this.engine.markDirty(surf); }
+  /** Crop mode ✓: one history step; the crop replaces the legacy posX/posY and needs 'cover'. */
+  applyCrop(el: ImageElement, c: ImageCrop) { el.crop = c; el.fit = 'cover'; delete el.posX; delete el.posY; this.changed(); this.engine.commit(); this.engine.setCropping(null); }
   select(surf: string | null, id: string | null) { this.finishInline(); this.engine.setSelection(surf, id); }
 
   /* ================= per-move DOM: hover outline, selection box, guides ================= */
@@ -170,21 +175,22 @@ export class EditorController {
     const { x, y } = this.toCanvas(e, st, id), h = hitTest(data, x, y, true); if (!h) return;
     this.engine.setSelection(id, h.el.id);
     if (TEXTY.has(h.el.type)) this.startInline(h.el);
-    else if (h.el.type === 'image') this.act('img');
+    else if (h.el.type === 'image') this.act(isPhoto(h.el) ? 'crop' : 'img'); // an empty frame / animated art has nothing to reframe
+    else if (h.el.type === 'voice') this.act('rec');
   }
   async drop(e: DragEvent, id: string) {
     const st = this.stages.get(id), dt = e.dataTransfer; if (!st || !dt) return;
     const { x, y } = this.toCanvas(e, st, id);
     const files = [...dt.files].filter(f => f.type.startsWith('image/'));
-    const replace = (src: string) => {
+    const replace = (src: string, kind: 'image' | 'video' = 'image', poster = '', durationMs?: number) => {
       const hit = hitTest(this.data(id) ?? { elements: [] }, x, y, true);
-      if (hit?.el.type !== 'image') return false;
-      hit.el.src = src; this.engine.setSelection(id, hit.el.id); this.changed(id); this.engine.commit(); return true;
+      if (hit?.el.type !== kind) return false;
+      Object.assign(hit.el, kind === 'video' ? { src, poster, durationMs } : { src }); this.engine.setSelection(id, hit.el.id); this.changed(id); this.engine.commit(); return true;
     };
     // a toolbox tile first: dragging its <img> also makes the browser attach the image as a File (→ re-upload, duplicate asset)
     const spec = parseSpec(dt.getData('application/x-pb'));
     if (spec) {
-      if (spec.kind === 'image' && spec.o?.src && !spec.o.src.startsWith('art:') && replace(spec.o.src)) return;
+      if ((spec.kind === 'image' || spec.kind === 'video') && spec.o?.src && !spec.o.src.startsWith('art:') && replace(spec.o.src, spec.kind, spec.o.poster, spec.o.durationMs)) return;
       this.addElement(spec, id, x, y); return;
     }
     if (files.length) {
@@ -223,18 +229,22 @@ export class EditorController {
     el.x = Math.round(clamp(x - el.w / 2, -el.w / 2, PX - el.w / 2)); el.y = Math.round(clamp(y - el.h / 2, -el.h / 2, H - el.h / 2));
     data.elements.push(el); this.select(surfId, el.id);
     this.changed(surfId); this.engine.commit();
+    if (el.type === 'voice' && !el.src) this.act('rec'); // a new voice note starts at the recorder
     return el;
   }
   /** Toolbox tile click: an uploaded image replaces the selected image, anything else is added at the page centre. */
   add(spec: AddSpec) {
     const el = this.selEl();
     if (spec.kind === 'image' && spec.o?.src && el?.type === 'image') { el.src = spec.o.src; this.changed(); this.engine.commit(); return; }
+    if (spec.kind === 'video' && spec.o?.src && el?.type === 'video') { el.src = spec.o.src; el.poster = spec.o.poster ?? ''; el.durationMs = spec.o.durationMs; this.changed(); this.engine.commit(); return; }
     this.addElement(spec);
   }
-  act(a: 'del' | 'dup' | 'up' | 'down' | 'lock' | 'edit' | 'img') {
+  act(a: 'del' | 'dup' | 'up' | 'down' | 'lock' | 'edit' | 'img' | 'crop' | 'rec') {
     const data = this.data(), el = this.selEl(); if (!data || !el) return;
     const els = data.elements, i = els.indexOf(el);
     if (a === 'edit') { if (TEXTY.has(el.type)) this.startInline(el); return; }
+    if (a === 'rec') { if (el.type === 'voice') useUi.setState({ recorder: el.id }); return; }
+    if (a === 'crop') { if (isPhoto(el)) { this.finishInline(); this.engine.setCropping(el.id); } return; }
     if (a === 'img') { this.pickImages(ups => { if (!ups[0] || el.type !== 'image') return; el.src = ups[0].ref; this.changed(); this.engine.commit(); }, false); return; }
     if (a === 'del') { els.splice(i, 1); this.select(this.sel.surf, null); }
     if (a === 'dup') { const c = { ...deepClone(el), id: uid('e'), x: el.x + 24, y: el.y + 24, locked: false }; els.splice(i + 1, 0, c); this.select(this.sel.surf, c.id); }
@@ -316,7 +326,7 @@ export class EditorController {
 
   /* ================= keyboard (the shortcuts hook filters out typing targets) ================= */
   key(e: KeyboardEvent) {
-    const eng = this.engine; if (eng.mode !== 'edit') return;
+    const eng = this.engine; if (eng.mode !== 'edit' || eng.cropping) return; // crop mode has its own keys (<CropOverlay>)
     const mod = e.ctrlKey || e.metaKey, k = e.key;
     if (mod && k.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); return; }
     if (mod && k.toLowerCase() === 'y') { e.preventDefault(); this.redo(); return; }
@@ -424,7 +434,7 @@ export class EditorController {
 export async function exportJSON(a: Engine) {
   try {
     const d = await a.store.exportDoc(a.doc); downloadJSON(d, `${SITE_BRAND}-book.json`);
-    if ([...trackRefs(a.doc)].some(isUpload)) a.toast('Đã xuất sách. Lưu ý: bài nhạc bạn tải lên không nằm trong tệp JSON.');
+    if ([...trackRefs(a.doc)].some(isUpload)) a.toast('Đã xuất sách. Lưu ý: bài nhạc và lời nhắn ghi âm bạn tải lên không nằm trong tệp JSON.');
   }
   catch { a.toast('Không xuất được sách (cần có mạng để tải ảnh)'); }
 }

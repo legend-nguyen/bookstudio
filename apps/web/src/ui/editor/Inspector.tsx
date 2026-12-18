@@ -1,21 +1,33 @@
 // Right panel of the Pages tab (legacy rElement / rPagePanel), same sections, labels and option lists.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { DAY_TOKEN, PX, PY, expandTokens, type Element, type Page, type PageMusic, type Surface } from '@bs/shared';
+import { DAY_TOKEN, PX, PY, expandTokens, type Element, type FilterPreset, type ImageElement, type Page, type PageMusic, type Surface, type VoiceElement } from '@bs/shared';
 import { allTracks } from '../../core/audio/tracks';
 import { ANIMS, FONT_OPTIONS } from '../../core/render';
 import { useDoc, useEngine } from '../engineContext';
 import { useUi } from '../store';
 import { surfH } from '../../core/editing/controller';
+import { placement } from '../../core/images/crop';
+import { FILTER_LABELS, filterPixels } from '../../core/images/filters';
 import { bind, clickable, ColorField, CropField, NumberField, SelectField, TextField, ToggleField, useCtl, type Binding } from './fields';
 import { useUserTracks } from './SoundPanels';
 import { stickerThumb, thumb } from './Toolbox';
 
 const GEO = new Set(['x', 'y', 'w', 'h', 'rot']);
-const TYPE_INFO: Record<Element['type'], [string, string]> = { text: ['Chữ', 'T'], button: ['Nút bấm', '◉'], image: ['Ảnh', '🖼'], sticker: ['Hình dán', '★'], bubble: ['Bong bóng chat', '💬'], shape: ['Khối hình', '▢'], toc: ['Mục lục', '☰'] };
+const TYPE_INFO: Record<Element['type'], [string, string]> = { text: ['Chữ', 'T'], button: ['Nút bấm', '◉'], image: ['Ảnh', '🖼'], sticker: ['Hình dán', '★'], bubble: ['Bong bóng chat', '💬'], shape: ['Khối hình', '▢'], toc: ['Mục lục', '☰'], voice: ['Giọng nói', '🎤'], video: ['Video', '🎬'] };
 const elName = (el: Element) => el.type === 'text' ? (el.text || '').split('\n')[0]!.slice(0, 26) || 'Chữ' : el.type === 'button' ? 'Nút: ' + el.label : el.type === 'bubble' ? '💬 ' + (el.text || '').slice(0, 22)
-  : el.type === 'image' ? (el.src?.startsWith('art:') ? 'Tranh động · ' + el.src.slice(4) : el.src ? 'Ảnh' : 'Khung ảnh trống') : el.type === 'sticker' ? 'Hình dán · ' + el.shape : TYPE_INFO[el.type][0];
+  : el.type === 'voice' ? '🎤 ' + (el.label || 'Lời nhắn') : el.type === 'image' ? (el.src?.startsWith('art:') ? 'Tranh động · ' + el.src.slice(4) : el.src ? 'Ảnh' : 'Khung ảnh trống') : el.type === 'sticker' ? 'Hình dán · ' + el.shape : TYPE_INFO[el.type][0];
 const W = [[400, 'Thường'], [600, 'Vừa'], [800, 'Đậm']] as const;
 const pageMusic = (p: Page, done: () => void): Binding<PageMusic | ''> => ({ get: () => p.music ?? '', set: v => { if (v) p.music = v; else delete p.music; done(); } });
+// optional fields stay absent at their default (old docs and exports unchanged)
+const slideSecs = (p: Page, done: (live: boolean) => void): Binding<number> => ({ get: () => p.slideSeconds ?? 0, set: (v, live) => { if (v >= 2) p.slideSeconds = v; else delete p.slideSeconds; done(live); } });
+const caption = (el: { caption?: string }, done: (k: string, live: boolean) => void): Binding<string> => ({ get: () => el.caption ?? '', set: (v, live) => { if (v) el.caption = v.slice(0, 200); else delete el.caption; done('caption', live); } });
+// crop zoom from the inspector: a photo without crop starts from its old posX/posY (close to, not exactly, the same view)
+const cropZoom = (el: ImageElement, done: (k: string, live: boolean) => void): Binding<number> => ({ get: () => el.crop?.zoom ?? 1, set: (v, live) => {
+  el.crop = { ...el.crop ?? { cx: el.posX ?? .5, cy: el.posY ?? .5 }, zoom: v }; delete el.posX; delete el.posY; el.fit = 'cover'; done('crop', live); } });
+const strength = (el: ImageElement, done: (k: string, live: boolean) => void): Binding<number> => ({ get: () => Math.round((el.filter?.intensity ?? 1) * 100), set: (v, live) => { if (el.filter) el.filter.intensity = v / 100; done('filter', live); } });
+const setFilter = (el: ImageElement, p: FilterPreset, done: (k: string, live: boolean) => void) => { if (p === 'none') delete el.filter; else el.filter = { preset: p, intensity: el.filter?.intensity ?? 1 }; done('filter', false); };
+const voiceLabel = (el: VoiceElement, done: (k: string, live: boolean) => void): Binding<string> => ({ get: () => el.label ?? '', set: (v, live) => { if (v) el.label = v.slice(0, 60); else delete el.label; done('label', live); } });
+const zoomable = (el: ImageElement, done: (k: string, live: boolean) => void): Binding<boolean> => ({ get: () => el.zoomable !== false, set: (v, live) => { if (v) delete el.zoomable; else el.zoomable = false; done('zoomable', live); } });
 
 export function Inspector() {
   useDoc(); useUi(s => s.selection);
@@ -66,11 +78,20 @@ function ElementPanel({ el }: { el: Element }) {
         <div className="btns" style={{ flex: 1 }}><button className="btn pri" onClick={() => ctl.act('img')}>⬆ {el.src && !isArt ? 'Thay ảnh' : 'Tải ảnh lên'}</button></div></div>
       <SelectField label="Tranh động" b={art} opts={[['', isArt ? '— bỏ tranh —' : '— (đang dùng ảnh) —'], ...Object.entries(th.arts).map(([k, v]): [string, string] => [k, v.label])]} />
       <SelectField label="Cách vừa khung" b={f(el)('fit')} opts={[['cover', 'Lấp đầy'], ['contain', 'Vừa khít']]} seg />
-      {real && el.fit !== 'contain' && <CropField src={real} ar={el.w / el.h} bx={f(el)('posX')} by={f(el)('posY')} />}
+      {real && <>
+        <TextField label="Chú thích" ph="Hiện dưới ảnh khi khách phóng to" b={caption(el, onSet)} />
+        <ToggleField label="Cho phép phóng to" b={zoomable(el, onSet)} />
+      </>}
+      {real && <>
+        <div className="row"><button className="btn" onClick={() => ctl.act('crop')}>✂ Căn khung</button></div>
+        {el.fit !== 'contain' && <NumberField label="Phóng to" b={cropZoom(el, onSet)} min={1} max={5} step={.05} def={1} unit="×" />}
+        <FilterStrip el={el} src={real} pick={p => setFilter(el, p, onSet)} />
+        {el.filter && el.filter.preset !== 'none' && <NumberField label="Cường độ" b={strength(el, onSet)} min={0} max={100} step={5} def={100} unit="%" />}
+      </>}
       <NumberField label="Bo góc" b={f(el)('radius')} min={0} max={160} />
       <NumberField label="Viền" b={f(el)('borderW')} min={0} max={30} />
       {!!el.borderW && <ColorField label="Màu viền" b={{ get: () => el.borderC || '#ffffff', set: f(el)('borderC').set }} sw={sw} />}
-      <p className="note">Mẹo: kéo ảnh từ máy (hoặc từ “Ảnh của bạn”) thả thẳng lên khung này để thay.</p>
+      <p className="note">Mẹo: nhấp đúp vào ảnh để căn khung (kéo để dời, lăn chuột để phóng to); thay ảnh bằng nút 🖼 trên thanh nổi, hoặc kéo ảnh từ máy (hay từ “Ảnh của bạn”) thả thẳng lên khung.</p>
     </>;
   }
   if (el.type === 'sticker') body = <>
@@ -100,6 +121,29 @@ function ElementPanel({ el }: { el: Element }) {
       label={<><input type="checkbox" checked={!!p.inToc} onChange={e => bind(p, 'inToc', onPage).set(e.target.checked, false)} /> tr.{String(i + 1).padStart(2, '0')}</>} />)}
     {txt(el, 14, 44)}
     <ColorField label="Màu chữ" b={f(el)('color')} sw={sw} /><ColorField label="Màu số trang" b={f(el)('accent')} sw={sw} />
+  </>;
+  if (el.type === 'voice') body = <>
+    <div className="btns">
+      <button className="btn pri" onClick={() => ctl.act('rec')}>🎙 {el.src ? 'Ghi lại' : 'Ghi âm'}</button>
+      {el.src && <button className="btn" onClick={() => engine.audio.toggleVoice(el)}>▶ Nghe thử</button>}
+    </div>
+    <TextField label="Nhãn" ph="Ví dụ: Lời chúc của bố" b={voiceLabel(el, onSet)} />
+    <SelectField label="Kiểu" b={f(el)('style')} opts={[['bubble', 'Bong bóng'], ['cassette', 'Băng cát-xét'], ['minimal', 'Tối giản']]} seg />
+    <ColorField label="Màu" b={f(el)('color')} sw={sw} />
+    <p className="note">Khách bấm vào thẻ để nghe (bấm lần nữa để tạm dừng); nhạc nền nhỏ lại trong lúc phát. Nhấp đúp để ghi lại.</p>
+  </>;
+  if (el.type === 'video') body = <>
+    {/* the original is not kept (21a converts in the browser): "trim again" = upload it again */}
+    <div className="btns"><button className="btn pri" onClick={() => { const z = document.querySelector<HTMLElement>('#my-videos .upload'); z?.scrollIntoView({ block: 'center', behavior: 'smooth' }); z?.focus({ preventScroll: true }); }}>🎬 Thay video</button></div>
+    <p className="note">{el.src ? 'Bấm hoặc kéo một video trong “Video của bạn” (hộp công cụ) để thay; muốn cắt lại thì tải video gốc lên lần nữa.' : 'Thêm video ở mục “Video của bạn” bên hộp công cụ rồi bấm hoặc kéo thả lên khung này.'}</p>
+    <SelectField label="Khi mở trang" b={f(el)('autoplay')} opts={[['visible', 'Tự phát (tắt tiếng)'], ['click', 'Chờ bấm']]} seg />
+    <ToggleField label="Phát lặp lại" b={f(el)('loop')} />
+    <TextField label="Chú thích" ph="Hiện dưới video khi khách bấm xem" b={caption(el, onSet)} />
+    <SelectField label="Cách vừa khung" b={f(el)('fit')} opts={[['cover', 'Lấp đầy'], ['contain', 'Vừa khít']]} seg />
+    <NumberField label="Bo góc" b={f(el)('radius')} min={0} max={200} />
+    <NumberField label="Viền" b={f(el)('borderW')} min={0} max={30} />
+    {el.borderW > 0 && <ColorField label="Màu viền" b={f(el)('borderC')} sw={sw} />}
+    <p className="note">Khi xem: chỉ video đầu tiên của trang đang mở tự phát, không tiếng; khách bấm vào để xem có tiếng.</p>
   </>;
   const g = f<Element>(el);
   return <>
@@ -156,6 +200,8 @@ function PagePanel() {
   return <>
     <div className="sec"><h3>{isCover ? '📕 Bìa sách' : `📄 Trang ${idx + 1}`} <small>bấm vào thành phần để sửa</small></h3>
       {p && <><TextField label="Tên trang" b={bind(p, 'title', onSet)} /><ToggleField label="Hiện trong mục lục" b={bind(p, 'inToc', onSet)} /><ToggleField label="Ẩn trang này khi chia sẻ" b={bind(p, 'shareHidden', onSet)} />
+        <NumberField label="Thời gian trình chiếu (0 = theo sách)" unit=" s" min={0} max={60}
+          b={slideSecs(p, live => { if (!live) engine.commit(); })} />
         <SelectField label="Nhạc của trang này" b={pageMusic(p, () => engine.commit())} opts={[['', 'Theo danh sách chung'], ['silence', 'Im lặng'], ...allTracks().map(t => [t.ref, t.title + (t.artist ? ' — ' + t.artist : '')] as const)]} /></>}
       <SelectField label="Nền trang" b={bgType} opts={[['preset', 'Mẫu'], ['color', 'Màu'], ['gradient', 'Chuyển'], ['image', 'Ảnh']]} seg />
       {bg.type === 'preset' && <div className="grid" style={{ marginTop: 8 }}>{Object.entries(th.backgrounds).filter(([k]) => k !== 'endpaper').map(([k, v]) =>
@@ -187,4 +233,31 @@ function PagePanel() {
       {d.pages.map((pg, i) => <div key={pg.id} className={'pg' + (pg.id === id ? ' on' : '')} {...clickable(() => ctl.gotoPage(i))}><b>tr.{String(i + 1).padStart(2, '0')}</b><span>{pg.title}</span>{!pg.inToc && <small title="không hiện trong mục lục">◌</small>}{pg.shareHidden && <small title="ẩn khi chia sẻ">🔒</small>}{pg.music && <small title={pg.music === 'silence' ? 'trang im lặng' : 'có nhạc riêng'}>♪</small>}</div>)}
     </div></div>
   </>;
+}
+
+/** "Bộ lọc": one live tile per preset, drawn from the photo's thumb with its current crop (pure filterPixels, same as the page). */
+function FilterStrip({ el, src, pick }: { el: ImageElement; src: string; pick: (p: FilterPreset) => void }) {
+  const box = useRef<HTMLDivElement>(null), cur = el.filter?.preset ?? 'none', crop = JSON.stringify(el.crop ?? null);
+  useEffect(() => {
+    const im = new Image(); im.crossOrigin = 'anonymous'; im.src = src;
+    let live = true;
+    im.onload = () => {
+      if (!live) return;
+      const k = 2, w = 56 * k, h = Math.round(w * Math.min(1.5, Math.max(.5, el.h / el.w)));
+      const r = placement(im.naturalWidth, im.naturalHeight, w, h, el.fit, el.fit === 'contain' ? undefined : el.crop, el.posX, el.posY);
+      box.current?.querySelectorAll('canvas').forEach((cv, i) => {
+        const c = cv.getContext('2d', { willReadFrequently: true }); if (!c) return;
+        cv.width = w; cv.height = h; c.clearRect(0, 0, w, h); c.drawImage(im, r.sx, r.sy, r.sw, r.sh, r.dx, r.dy, r.dw, r.dh);
+        const p = FILTER_LABELS[i]![0]; if (p === 'none') return;
+        try { const d = c.getImageData(0, 0, w, h); filterPixels(d.data, w, h, { preset: p, intensity: 1 }); c.putImageData(d, 0, 0); } catch { /* tainted (no CORS): tile stays unfiltered */ }
+      });
+    };
+    return () => { live = false; };
+  }, [src, crop, el]); // el is mutated in place: crop is the fingerprint that re-runs this
+  return (
+    <div className="row col"><label>Bộ lọc</label>
+      <div ref={box} className="grid g4 filters">{FILTER_LABELS.map(([p, l]) =>
+        <div key={p} className={'tile mini' + (p === cur ? ' sel' : '')} title={l} aria-pressed={p === cur} {...clickable(() => pick(p))}><canvas /><span>{l}</span></div>)}</div>
+    </div>
+  );
 }

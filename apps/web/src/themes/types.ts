@@ -9,7 +9,7 @@ export interface Palette { ink: string; inkSoft: string; cream: string; wood: st
 /** `bg`: page / loader background behind the 3D scene (CSS --wood), dark enough for cream text. */
 export interface ThemeUi { accent: string; accentInk: string; glass: string; ink: string; bg: string; mailbox?: MailboxStyle }
 /** Small inline-SVG/CSS ornament on each letter card. */
-export type MailDecoration = 'pin' | 'stamp' | 'leaf' | 'goldBorder' | 'washi' | 'none';
+export type MailDecoration = 'pin' | 'stamp' | 'leaf' | 'goldBorder' | 'washi' | 'holly' | 'lixi' | 'none';
 /** Look of the letters popup and the owner's "Hộp thư". `paper`: a CSS background, or the name of one of the theme's
  *  backgrounds (drawn once to a data URL). `cardBg`: CSS background; a list cycles card by card (sticky notes). */
 export interface MailboxStyle { paper: string; cardBg: string | string[]; cardBorder: string; accent: string; nameFont: FontKey; bodyFont: FontKey; decoration: MailDecoration }
@@ -17,8 +17,13 @@ export interface Environment {
   floor: THREE.Mesh;
   setSun(az?: number, el?: number, intensity?: number): void;
   update(dt: number, elapsed: number, paused: boolean, motes: boolean): void;
+  /** Themes with `variants`: show that variant's objects (unknown/absent key = the first). Must only add/remove the
+   *  variant-specific objects (disposing what it removes), never rebuild the room; a no-op when already showing it. */
+  setVariant?(key: string | undefined): void;
   dispose(): void;
 }
+/** A "phiên bản" of a theme: same room, some objects swapped (doc.scene.variant). */
+export interface ThemeVariant { key: string; label: string }
 /** [key, label, 'color' | 'text'] or [key, label, 'range', min, max, step]. */
 export type ToyField<K extends string = string> = [K, string, 'color' | 'text'] | [K, string, 'range', number, number, number];
 /** Continuous rotation (`speed` rad/s); with `amp` it rocks instead: rotation = sin(time · speed) · amp. `music`: only while music plays. */
@@ -57,5 +62,7 @@ export interface Theme extends ThemeMeta {
   music: ThemeMusic;
   /** Extra page templates listed after the shared ones in "Thêm trang theo mẫu" (keys must not reuse shared ones). */
   templates?: Template[];
+  /** Optional variants, the first is the default; the environment implements setVariant. */
+  variants?: ThemeVariant[];
 }
 export type ComingSoonTheme = ThemeMeta & { comingSoon: true };

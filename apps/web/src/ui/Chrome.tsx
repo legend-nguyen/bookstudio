@@ -6,6 +6,7 @@ import { AccountMenu, ShareButton } from './Account';
 import { useAccount } from './auth';
 import { LogoMark } from './LogoMark';
 import { MusicButton, QualityButton } from './MusicPlayer';
+import { SlideshowButton } from './Slideshow';
 import { useDoc, useEngine, useSiteDoc } from './engineContext';
 import { useUi } from './store';
 
@@ -52,6 +53,7 @@ export function Hud() {
         <button id="prevBtn" aria-label="Trang trước" onClick={() => engine.goTo(book.spread - 1)}>←</button>
         <span className="lbl" id="pageLbl">{lbl}</span>
         <button id="nextBtn" aria-label="Trang sau" onClick={() => engine.goTo(book.spread + 1)}>→</button>
+        <SlideshowButton />
         <button id="closeBtn" onClick={() => engine.goTo(0)}>Gấp sách</button>
       </div>
       <div className="hint" id="hint">nhấn · kéo mép trang<span className="kb"> · phím ← →</span></div>
@@ -64,7 +66,7 @@ const useShared = () => useAccount(s => s.store instanceof SharedDocStore);
 
 export function EditPill() {
   const engine = useEngine();
-  return useShared() ? null : <button className="pill edit-pill" id="editBtn" onClick={() => engine.setMode('edit')}>Chỉnh sửa sách<span className="ic" aria-hidden>✎</span></button>;
+  return useShared() ? <SlideshowButton className="pill edit-pill" /> : <button className="pill edit-pill" id="editBtn" onClick={() => engine.setMode('edit')}>Chỉnh sửa sách<span className="ic" aria-hidden>✎</span></button>;
 }
 
 export function Loader() {

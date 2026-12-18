@@ -3,6 +3,7 @@ import { useEffect, useReducer, useState } from 'react';
 import { EditorController } from '../../core/editing/controller';
 import type { Tab } from '../../core/engine';
 import { AccountMenu } from '../Account';
+import { useAccount } from '../auth';
 import { useDoc, useEngine } from '../engineContext';
 import { LogoMark } from '../LogoMark';
 import { useUi } from '../store';
@@ -13,6 +14,7 @@ import { SiteInspector, SiteToolbox } from './SitePanels';
 import { SoundInspector, SoundToolbox } from './SoundPanels';
 import { StageLayer } from './Stage';
 import { Toolbox } from './Toolbox';
+import { VoiceRecorderHost } from './VoiceRecorder';
 
 const SAVE_TEXT = { idle: 'Đã lưu', saving: 'Đang lưu…', saved: 'Đã lưu ✓', error: 'Lỗi lưu – thử lại', offline: 'Ngoại tuyến – sẽ lưu khi có mạng' } as const;
 const TABS: [Tab, string][] = [['page', '📖 Trang sách'], ['scene', '🧸 Cảnh 3D'], ['site', '🌐 Website & chủ đề'], ['sound', '🎵 Âm thanh']];
@@ -27,6 +29,7 @@ export default function EditorShell() {
       <TopBar />
       {tab === 'page' ? <><Toolbox /><Inspector /></> : tab === 'scene' ? <><SceneToolbox /><SceneInspector /></> : tab === 'sound' ? <><SoundToolbox /><SoundInspector /></> : <><SiteToolbox /><SiteInspector /></>}
       <StageLayer />
+      <VoiceRecorderHost />
       <Pager />
       <div className="scene-hint">Kéo đồ chơi để di chuyển (hướng kéo: bảng phải) · Shift + lăn chuột để xoay · Delete để xoá</div>
       <div className="narrow-note" role="alert"><span className="big">💻</span>Màn hình hơi hẹp — hãy xoay ngang máy hoặc dùng máy tính để chỉnh sửa<button className="btn pri" onClick={() => ctl.exit()}>Xem thử ✓</button></div>
@@ -62,6 +65,7 @@ function TopBar() {
           onClick={() => { ctl.togglePlayAll(); bump(); }}>▶</button>
         <span className="save" id="saveState" role={save === 'error' ? 'button' : undefined} tabIndex={save === 'error' ? 0 : undefined}
           onClick={save === 'error' ? () => engine.saveSoon() : undefined}>{SAVE_TEXT[save]}</span>
+        <button className="ib" title="Bắt đầu từ mẫu…" aria-label="Bắt đầu từ mẫu…" onClick={() => useAccount.setState({ panel: 'templates' })}>📚</button>
         <AccountMenu />
         <button className="done" id="doneBtn" onClick={() => ctl.exit()}>Xem thử<span className="ic" aria-hidden>↗</span></button>
       </div>

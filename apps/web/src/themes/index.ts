@@ -4,6 +4,8 @@ import sea from './sea';
 import nature from './nature';
 import wedding from './wedding';
 import love from './love';
+import winter from './winter';
+import tet from './tet';
 import type { ComingSoonTheme, Theme } from './types';
 
 export const THEMES: Record<string, Theme | ComingSoonTheme> = {
@@ -12,5 +14,7 @@ export const THEMES: Record<string, Theme | ComingSoonTheme> = {
   nature,
   wedding,
   love,
+  winter,
+  tet,
 };
 export const getTheme = (k: string): Theme => { const t = THEMES[k]; return t && !t.comingSoon ? t : playroom; };

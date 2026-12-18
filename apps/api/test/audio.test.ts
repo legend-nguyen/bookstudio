@@ -205,3 +205,48 @@ describe('maintenance', () => {
     expect(mem.objects.size).toBe(1);
   });
 });
+
+describe('voice notes', () => {
+  const VOICE = { kind: 'voice', durationMs: 30_000, title: 'Lời nhắn', peaks: Array(64).fill(500) };
+  const voiceDoc = (ref: string) => { const d = fixture(); d.pages[1] = { ...d.pages[1], elements: [{ id: 'v1', type: 'voice', x: 0, y: 0, w: 340, h: 96, src: ref, style: 'bubble', color: '#F4C84A' }] }; return d; };
+
+  it('go under voice/, keep peaks, are listed apart and counted against their own quota', async () => {
+    const { call } = await signIn(app, 'a');
+    await upload(call); // one song does not count against voice
+    const r = (await start(call, mp3(4096, 1), VOICE)).json();
+    expect(r.uploadUrl).toMatch(/^https:\/\/bucket\.test\/voice\/[0-9a-f-]+\//);
+    mem.put(r.uploadUrl, mp3(4096, 1), MP3); await complete(call, r.id);
+    const v = (await call({ url: '/api/audio?kind=voice' })).json();
+    expect(v.tracks).toHaveLength(1); expect(v.tracks[0]).toMatchObject({ kind: 'voice', peaks: VOICE.peaks });
+    expect(v.used.count).toBe(1);
+    expect((await call({ url: '/api/audio' })).json().tracks).toHaveLength(1); // music only
+    expect((await start(call, mp3(64, 2), { ...VOICE, bytes: 2 * 1024 * 1024 + 1 })).statusCode).toBe(413);
+    expect((await start(call, mp3(64, 2), { ...VOICE, durationMs: 120_001 })).statusCode).toBe(413);
+    expect((await start(call, mp3(64, 2), { ...VOICE, peaks: [1, 2] })).statusCode).toBe(400);
+    const big = { ...VOICE, bytes: 2 * 1024 * 1024 }; // 30 MB: 14 more 2 MB clips fit next to the first, the 15th does not
+    for (let i = 0; i < 14; i++) expect((await start(call, mp3(64, 10 + i), big)).statusCode).toBe(201);
+    expect((await start(call, mp3(64, 30), big)).json().error.code).toBe('audio_quota');
+  });
+
+  it('play on a share link without a rights checkbox, only while the published copy references them', async () => {
+    const { call } = await signIn(app, 'a'), id = await upload(call, mp3(4096, 1), VOICE), ref = `audio:${id}`;
+    const book = await createBook(call, voiceDoc(ref));
+    const token = (await call({ method: 'PUT', url: `/api/books/${book}/share`, payload: { enabled: true } })).json().url.split('/s/')[1];
+    const url = () => app.inject({ url: `/api/s/${token}/audio/${id}/url` });
+    expect(JSON.stringify((await app.db.select().from(bookShares))[0]!.publishedDoc)).toContain(ref);
+    expect((await url()).statusCode).toBe(200);
+    await call({ method: 'PUT', url: `/api/books/${book}`, payload: { doc: fixture() }, headers: { 'if-match': '1' } });
+    await call({ method: 'POST', url: `/api/books/${book}/share/publish` });
+    expect((await url()).statusCode).toBe(404);
+  });
+
+  it('gc sweeps orphan voice objects; account deletion removes voice/', async () => {
+    const { call } = await signIn(app, 'a');
+    await upload(call, mp3(4096, 1), VOICE);
+    mem.objects.set('voice/someone/orphan.webm', { bytes: mp3(), type: 'audio/webm' });
+    expect(await gcAudio(app.db, mem.storage)).toEqual({ pending: 0, orphans: 1 });
+    expect(mem.objects.size).toBe(1);
+    expect((await call({ method: 'DELETE', url: '/api/me' })).statusCode).toBe(204);
+    expect(mem.objects.size).toBe(0);
+  });
+});

@@ -19,9 +19,9 @@ export function publishedDoc(doc: Doc): Doc {
 export interface LikeState { count: number; liked: boolean; canToggle: boolean; reason: null | 'owner' | 'liked-with-account' }
 
 const surfaces = (doc: Doc) => [doc.cover, ...doc.pages];
-const ref = (e: Element) => (e.type === 'bubble' ? e.msgRef : undefined);
+const ref = (e: Element) => (e.type === 'bubble' || e.type === 'voice' ? e.msgRef : undefined);
 
-/** Ids of the letters the doc shows (bubble.msgRef). */
+/** Ids of the letters the doc shows (bubble / voice msgRef). */
 export const letterRefs = (doc: Doc) => new Set(surfaces(doc).flatMap(s => s.elements.map(ref).filter(r => r !== undefined)));
 
 /** The doc without the bubbles of these letters, or null when it shows none of them. */

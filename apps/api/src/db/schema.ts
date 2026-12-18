@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
-  bigint, bigserial, boolean, char, check, customType, index, integer, jsonb, pgEnum, pgTable, primaryKey, real, text, timestamp, unique, uniqueIndex, uuid, varchar,
+  bigint, bigserial, boolean, char, check, customType, index, integer, jsonb, pgEnum, pgTable, primaryKey, real, smallint, text, timestamp, unique, uniqueIndex, uuid, varchar,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import type { Doc } from '@bs/shared';
 
@@ -83,6 +84,12 @@ export const bookShares = pgTable('book_shares', {
   publishedDoc: jsonb('published_doc').$type<Doc>(),
   publishedVersion: integer('published_version'),
   publishedAt: tstz('published_at'),
+  // Phase 16: argon2id PHC string; bumping password_version voids every unlock cookie. expires_at null = never.
+  passwordHash: text('password_hash'),
+  passwordVersion: integer('password_version').notNull().default(0),
+  expiresAt: tstz('expires_at'),
+  // phase 17: link-preview JPEG in the bucket (shares/<owner>/<book>/og-<ogVersion>.jpg), made by the owner's browser; ogHash = the cover+title it shows
+  ogKey: text('og_key'), ogVersion: integer('og_version'), ogHash: text('og_hash'),
   createdAt: createdAt(),
   updatedAt: tstz('updated_at').notNull().defaultNow(),
 });
@@ -96,6 +103,8 @@ export const bookStats = pgTable('book_stats', {
   unreadCount: integer('unread_count').notNull().default(0),
   pendingCount: integer('pending_count').notNull().default(0),
   publicCount: integer('public_count').notNull().default(0),
+  viewCount: bigint('view_count', { mode: 'number' }).notNull().default(0), // phase 16: one per browser per 24 h, never a row per view
+  lastViewedAt: tstz('last_viewed_at'),
   updatedAt: tstz('updated_at').notNull().defaultNow(),
 }, t => [
   check('book_stats_like_count_check', sql`${t.likeCount} >= 0`),
@@ -108,7 +117,7 @@ export const userLikeSets = pgTable('user_like_sets', {
   bookIds: uuid('book_ids').array().notNull().default(sql`'{}'`),
 }, t => [check('user_like_sets_book_ids_check', sql`cardinality(${t.bookIds}) <= 5000`)]);
 
-/* Phase 13a letters & guestbook. 'pending'/'public' only for letters whose sender allowed it. */
+/* Phase 13a letters & guestbook. 'pending'/'public' only for letters whose sender allowed it. Phase 20b: a voice wish may have an empty body. */
 export const bookMessages = pgTable('book_messages', {
   id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
   bookId: uuid('book_id').notNull().references(() => books.id, { onDelete: 'cascade' }),
@@ -118,8 +127,11 @@ export const bookMessages = pgTable('book_messages', {
   visibility: text('visibility', { enum: ['private', 'pending', 'public'] }).notNull().default('private'),
   createdAt: createdAt(),
   readAt: tstz('read_at'),
+  // phase 20b voice wish: the sender's clip (kind 'voice'); deleted with the letter (letters.ts), one letter per clip
+  voiceId: uuid('voice_id').references((): AnyPgColumn => audioTracks.id, { onDelete: 'set null' }),
 }, t => [
-  check('book_messages_body_check', sql`char_length(${t.body}) between 1 and 500`),
+  check('book_messages_body_check', sql`char_length(${t.body}) between 1 and 500 or (${t.voiceId} is not null and char_length(${t.body}) <= 500)`),
+  uniqueIndex('book_messages_voice_uq').on(t.voiceId),
   check('book_messages_visibility_check', sql`${t.visibility} in ('private', 'pending', 'public') and (${t.visibility} = 'private' or ${t.allowPublic})`),
   index('book_messages_book_created_idx').on(t.bookId, t.createdAt.desc(), t.id.desc()),
   index('book_messages_public_idx').on(t.bookId, t.createdAt.desc(), t.id.desc()).where(sql`${t.visibility} = 'public'`),
@@ -133,7 +145,7 @@ export const userBlocks = pgTable('user_blocks', {
   createdAt: createdAt(),
 }, t => [primaryKey({ columns: [t.ownerId, t.blockedId] })]);
 
-/* Phase 14b uploaded music: metadata only — the bytes live in the S3 bucket under storage_key, never in Postgres. */
+/* Phase 14b uploaded music (and phase 20a voice notes, kind 'voice', under voice/<ownerId>/): metadata only — the bytes live in the S3 bucket under storage_key, never in Postgres. */
 export const audioTracks = pgTable('audio_tracks', {
   id: pk(),
   ownerId: uuid('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
@@ -147,12 +159,38 @@ export const audioTracks = pgTable('audio_tracks', {
   gainDb: real('gain_db'),
   status: text('status', { enum: ['pending', 'ready'] }).notNull().default('pending'),
   rightsConfirmedAt: tstz('rights_confirmed_at'),
+  kind: text('kind', { enum: ['music', 'voice'] }).notNull().default('music'),
+  peaks: smallint('peaks').array(), // 64 values 0–1000, voice only
   createdAt: createdAt(),
 }, t => [
   check('audio_tracks_status_check', sql`${t.status} in ('pending', 'ready')`),
+  check('audio_tracks_kind_check', sql`${t.kind} in ('music', 'voice')`),
   unique('audio_tracks_owner_sha256_uq').on(t.ownerId, t.sha256),
   index('audio_tracks_owner_created_idx').on(t.ownerId, t.createdAt.desc()),
 ]);
 
+/* Phase 21a video clips: converted to MP4 in the browser, bytes in the bucket under storage_key (video/<ownerId>/<id>.mp4), never in Postgres.
+ * The poster is an ordinary image asset; assets gc keeps the posters a clip names. */
+export const videoClips = pgTable('video_clips', {
+  id: pk(),
+  ownerId: uuid('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  storageKey: text('storage_key').notNull().unique(),
+  sha256: char('sha256', { length: 64 }).notNull(), // of the uploaded MP4
+  sourceSha256: char('source_sha256', { length: 64 }).notNull(), // of the file the browser trimmed and converted
+  bytes: integer('bytes').notNull(),
+  durationMs: integer('duration_ms').notNull(),
+  width: integer('width').notNull(),
+  height: integer('height').notNull(),
+  hasAudio: boolean('has_audio').notNull(),
+  posterAssetId: uuid('poster_asset_id').references(() => assets.id, { onDelete: 'set null' }),
+  status: text('status', { enum: ['pending', 'ready'] }).notNull().default('pending'),
+  rightsConfirmedAt: tstz('rights_confirmed_at'),
+  createdAt: createdAt(),
+}, t => [
+  check('video_clips_status_check', sql`${t.status} in ('pending', 'ready')`),
+  unique('video_clips_owner_sha256_uq').on(t.ownerId, t.sha256),
+  index('video_clips_owner_created_idx').on(t.ownerId, t.createdAt.desc()),
+]);
+
 /** Every table, children first — used by tests to TRUNCATE. */
-export const ALL_TABLES = ['audio_tracks', 'book_messages', 'user_blocks', 'book_stats', 'user_like_sets', 'book_shares', 'assets', 'book_revisions', 'books', 'sessions', 'users'] as const;
+export const ALL_TABLES = ['video_clips', 'audio_tracks', 'book_messages', 'user_blocks', 'book_stats', 'user_like_sets', 'book_shares', 'assets', 'book_revisions', 'books', 'sessions', 'users'] as const;

@@ -1,16 +1,17 @@
 // 🎵 Âm thanh tab: background music (settings, playlist, library) on the left; page-turn sound and music credits on the right.
-import { mb, RIGHTS_LABEL, trackUsage, type AudioUsage, type TrackRef, type UserTrack } from '@bs/shared';
+import { mb, RIGHTS_LABEL, SLIDESHOW_DEFAULTS, trackUsage, type AudioUsage, type TrackRef, type UserTrack } from '@bs/shared';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Engine } from '../../core/engine';
 import { allTracks, subscribeUserTracks, themeTracks, trackInfo, userTracks, type TrackInfo } from '../../core/audio/tracks';
 import { ApiError } from '../../store/api';
-import { cloudAudio, localAudio, prepareAudio } from '../../store/audioLibrary';
+import { cloudAudio, localAudio, prepareAudio, type Library } from '../../store/audioLibrary';
 import { CloudDocStore } from '../../store/CloudDocStore';
 import { IndexedDbDocStore } from '../../store/IndexedDbDocStore';
 import { ask } from '../ask';
 import { useAccount } from '../auth';
 import { useDoc, useEngine } from '../engineContext';
 import { useUi } from '../store';
+import { startSlideshow } from '../Slideshow';
 import { bind, clickable, NumberField, SelectField, ToggleField } from './fields';
 
 const label = (t: TrackInfo | null, ref: string) => t ? t.title + (t.artist ? ' — ' + t.artist : '') : `Bài không còn (${ref})`;
@@ -64,6 +65,8 @@ export function SoundToolbox() {
 async function stripTrack(engine: Engine, ref: TrackRef) {
   const m = engine.music; m.playlist = m.playlist.filter(r => r !== ref);
   for (const p of engine.doc.pages) if (p.music === ref) delete p.music;
+  for (const s of [engine.doc.cover, ...engine.doc.pages]) s.elements = s.elements.filter(e => !(e.type === 'voice' && e.src === ref));
+  engine.audio.stopVoice(); engine.setSelection(engine.sel.surf, null); engine.book.markAll();
   if (engine.audio.previewing === ref) engine.audio.setPreview(null);
   engine.audio.sync(); engine.commit(); await engine.store.save(engine.doc);
 }
@@ -71,14 +74,26 @@ async function stripTrack(engine: Engine, ref: TrackRef) {
 /** Re-renders when the user's song list changes (upload, rename, delete, store switch). */
 export const useUserTracks = () => useSyncExternalStore(subscribeUserTracks, userTracks);
 const mmss = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.round(ms / 1000) % 60).padStart(2, '0')}`;
-const errText = (e: unknown) => (e instanceof Error ? e.message : 'Không kết nối được máy chủ, thử lại nhé');
+export const errText = (e: unknown) => (e instanceof Error ? e.message : 'Không kết nối được máy chủ, thử lại nhé');
+/** The library of the open book's store; null for a share link. */
+export const libOf = (engine: Engine): Library | null => (engine.store instanceof CloudDocStore ? cloudAudio : engine.store instanceof IndexedDbDocStore ? localAudio : null);
+/** Delete an uploaded song / voice note after a confirmation listing where it is used (this book and, signed in, the others). */
+export async function removeUpload(engine: Engine, lib: Library, t: UserTrack, bookId: string | null, noun = 'bài') {
+  try {
+    const here = trackUsage(engine.doc, t.ref), others = lib === cloudAudio ? (await cloudAudio.usage(t.ref)).filter(b => b.bookId !== bookId) : [];
+    const where = [...(here.length ? [`sách đang mở (${here.join(', ')})`] : []), ...others.map(b => `“${b.title || 'Sách chưa đặt tên'}” (${b.where.join(', ')})`)];
+    if (!await ask(`Xoá ${noun} “${t.title}”?` + (where.length ? ` Đang được dùng ở: ${where.join('; ')} — những chỗ đó sẽ thôi phát ${noun} này.` : ''), 'Xoá')) return false;
+    if (here.length) await stripTrack(engine, t.ref);
+    await lib.remove(t.ref); engine.toast(`Đã xoá ${noun}`); return true;
+  } catch (e) { engine.toast(e instanceof ApiError || e instanceof Error ? e.message : 'Không xoá được, thử lại nhé'); return false; }
+}
 interface Job { id: number; name: string; p: number; err?: string; ctrl: AbortController }
 let jobSeq = 0;
 
 /** "Bài của bạn": the account's songs (bucket) or, for a guest, the ones kept on this device. */
 function MyTracks({ add, inList }: { add: (r: TrackRef) => void; inList: (r: TrackRef) => boolean }) {
   const engine = useEngine(), bookId = useAccount(s => s.bookId), tracks = useUserTracks();
-  const lib = engine.store instanceof CloudDocStore ? cloudAudio : engine.store instanceof IndexedDbDocStore ? localAudio : null;
+  const lib = libOf(engine);
   const [used, setUsed] = useState<AudioUsage | null>(null), [jobs, setJobs] = useState<Job[]>([]), [over, setOver] = useState(false);
   const queue = useRef(Promise.resolve()), input = useRef<HTMLInputElement>(null);
   const refresh = () => lib?.list().then(setUsed, (e: unknown) => engine.toast(errText(e)));
@@ -99,15 +114,7 @@ function MyTracks({ add, inList }: { add: (r: TrackRef) => void; inList: (r: Tra
     if (input.current) input.current.value = '';
   };
   const patch = (t: UserTrack, o: Parameters<typeof lib.patch>[1]) => lib.patch(t.ref, o).then(refresh, (e: unknown) => engine.toast(errText(e)));
-  const remove = async (t: UserTrack) => {
-    try {
-      const here = trackUsage(engine.doc, t.ref), others = lib === cloudAudio ? (await cloudAudio.usage(t.ref)).filter(b => b.bookId !== bookId) : [];
-      const where = [...(here.length ? [`sách đang mở (${here.join(', ')})`] : []), ...others.map(b => `“${b.title || 'Sách chưa đặt tên'}” (${b.where.join(', ')})`)];
-      if (!await ask(`Xoá bài “${t.title}”?` + (where.length ? ` Bài đang được dùng ở: ${where.join('; ')} — những chỗ đó sẽ thôi phát bài này.` : ''), 'Xoá')) return;
-      if (here.length) await stripTrack(engine, t.ref);
-      await lib.remove(t.ref); await refresh(); engine.toast('Đã xoá bài nhạc');
-    } catch (e) { engine.toast(e instanceof ApiError || e instanceof Error ? e.message : 'Không xoá được, thử lại nhé'); }
-  };
+  const remove = async (t: UserTrack) => { if (await removeUpload(engine, lib, t, bookId, 'bài nhạc')) await refresh(); };
   const lim = lib.limits;
   return (
     <div className="sec"><h3>Bài của bạn {!lib.cloud && <small>lưu trên máy này</small>}</h3>
@@ -139,7 +146,7 @@ function MyTracks({ add, inList }: { add: (r: TrackRef) => void; inList: (r: Tra
 
 export function SoundInspector() {
   const engine = useEngine(); useDoc();
-  const pt = engine.music.pageTurn, files = engine.theme.music.tracks;
+  const pt = engine.music.pageTurn, files = engine.theme.music.tracks, ss = engine.doc.slideshow ??= { ...SLIDESHOW_DEFAULTS };
   const onSet = (_k: string, live: boolean) => { if (!live) engine.commit(); };
   return (
     <aside className="panel right" id="right">
@@ -148,6 +155,14 @@ export function SoundInspector() {
         <SelectField label="Loại giấy" b={bind(pt, 'style', onSet)} opts={[['thin', 'Giấy mỏng'], ['thick', 'Giấy dày']]} seg />
         <NumberField label="Âm lượng" b={bind(pt, 'volume', onSet)} min={0} max={1} step={.05} def={.6} />
         <div className="btns" style={{ marginTop: 6 }}><button className="btn" onClick={() => engine.audio.turn(1, false, true)}>▶ Nghe thử</button></div>
+      </div>
+      <div className="sec"><h3>▶ Trình chiếu <small>tự lật trang, phát nhạc</small></h3>
+        <NumberField label="Mỗi trang (giây)" b={bind(ss, 'seconds', onSet)} min={2} max={30} def={6} unit=" s" />
+        <SelectField label="Máy quay" b={bind(ss, 'cameraMotion', onSet)} opts={[['gentle', 'Lướt nhẹ'], ['none', 'Đứng yên']]} seg />
+        <ToggleField label="Bắt đầu từ bìa sách" b={bind(ss, 'startFromCover', onSet)} />
+        <ToggleField label="Lặp lại khi hết sách" b={bind(ss, 'loop', onSet)} />
+        <div className="btns" style={{ marginTop: 6 }}><button className="btn" onClick={() => startSlideshow(engine)}>▶ Xem thử</button></div>
+        <p className="note">Từng trang có thể đặt thời gian riêng trong tab Trang. Khách bấm “▶ Trình chiếu” hoặc phím P để xem.</p>
       </div>
       <div className="sec"><h3>Nguồn nhạc</h3>
         {files.length ? <ul className="credits">{files.map(f => <li key={f.id}><b>{f.title}</b> — {f.artist}<br /><small>{f.license} · <a href={f.sourceUrl} target="_blank" rel="noopener noreferrer">nguồn</a></small></li>)}</ul>

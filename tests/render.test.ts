@@ -32,5 +32,6 @@ it('fitImage: cover posX/posY slide the overflow (0 = top/left, 1 = bottom/right
   fitImage(c, tall, 0, 0, 200, 200, 'cover', .5, 0);
   fitImage(c, tall, 0, 0, 200, 200, 'cover', .5, 1);
   fitImage(c, tall, 0, 0, 200, 200, 'contain', 0, 1);
-  expect(calls).toEqual([[0, -300, 200, 800], [0, 0, 200, 800], [0, -600, 200, 800], [75, 0, 50, 200]]);
+  // drawn as source rect → frame (a 100×100 window of the 100×400 image), the same pixels as before
+  expect(calls).toEqual([[0, 150, 100, 100, 0, 0, 200, 200], [0, 0, 100, 100, 0, 0, 200, 200], [0, 300, 100, 100, 0, 0, 200, 200], [0, 0, 100, 400, 75, 0, 50, 200]]);
 });

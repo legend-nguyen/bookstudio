@@ -1,6 +1,6 @@
 // Element factories + page templates (port of legacy/src/core/templates.js). Theme-agnostic: colours come from theme.palette.
 import { uid, PX, PY } from '@bs/shared';
-import type { BubbleElement, ButtonElement, Element, ImageElement, Page, ShapeElement, StickerElement, TextElement, TocElement } from '@bs/shared';
+import type { BubbleElement, ButtonElement, Element, ImageElement, Page, ShapeElement, StickerElement, TextElement, TocElement, VideoElement, VoiceElement } from '@bs/shared';
 import type { Palette, Theme } from '../themes/types';
 
 export const ELEMENT_TYPES = {
@@ -13,11 +13,13 @@ export const ELEMENT_TYPES = {
   bubble: { label: 'Bong bóng chat', icon: '💬' },
   shape: { label: 'Khối hình', icon: '▢' },
   toc: { label: 'Mục lục', icon: '☰' },
+  voice: { label: 'Giọng nói', icon: '🎤' },
+  video: { label: 'Video', icon: '🎬' },
 };
 export type ElementKind = keyof typeof ELEMENT_TYPES;
 /** Any field of any element type (templates override freely, as legacy does). */
 type NoType<T> = Omit<T, 'type'>;
-export type ElementOverrides = Partial<NoType<TextElement> & NoType<ButtonElement> & NoType<ImageElement> & NoType<StickerElement> & NoType<BubbleElement> & NoType<ShapeElement> & NoType<TocElement>>;
+export type ElementOverrides = Partial<NoType<TextElement> & NoType<ButtonElement> & NoType<ImageElement> & NoType<StickerElement> & NoType<BubbleElement> & NoType<ShapeElement> & NoType<TocElement> & NoType<VoiceElement> & NoType<VideoElement>>;
 
 /** Renames playroom art/sticker names the theme lacks (Theme.alias) — templates and element defaults use playroom names. */
 function aliasEl(el: Element, a: Theme['alias']): Element {
@@ -39,6 +41,8 @@ export function newElement(kind: ElementKind, pal: Palette, o: ElementOverrides 
     bubble: { type: 'bubble', text: 'Xin chào! 👋', font: 'fun', size: 26, weight: 600, bg: '#ffffff', fg: pal.ink, tail: 'left', w: 300, h: 76 },
     shape: { type: 'shape', kind: 'rect', fill: pal.cream, radius: 18, stroke: pal.red, strokeW: 0, w: 260, h: 160 },
     toc: { type: 'toc', font: 'display', size: 26, color: pal.ink, accent: pal.wood, w: 860, h: 380 },
+    voice: { type: 'voice', src: '', style: 'bubble', color: pal.yellow, w: 340, h: 96 },
+    video: { type: 'video', src: '', poster: '', fit: 'cover', radius: 16, borderW: 0, borderC: '#ffffff', autoplay: 'visible', loop: true, w: 400, h: 225 },
   }[kind];
   // the per-kind table is the complete default for its `type`; overrides keep that type
   return aliasEl({ ...base, ...d, ...o } as Element, alias);

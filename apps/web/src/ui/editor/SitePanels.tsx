@@ -1,6 +1,6 @@
 // 🌐 Website & chủ đề tab panels (legacy renderLeft 'site' / rSite): themes, cover colours, data; hero, CTA and chat.
 import { CHAT_PLACEHOLDER, type ChatIcon } from '@bs/shared';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { THEMES } from '../../themes';
 import { api } from '../../store/api';
 import { CloudDocStore } from '../../store/CloudDocStore';
@@ -12,14 +12,17 @@ import { bind, clickable, ColorField, SelectField, TextField, ToggleField, useCt
 export function SiteToolbox() {
   const engine = useEngine(), ctl = useCtl(), d = useDoc(), sw = engine.theme.swatches.slice(0, 8);
   const onBook = (_k: string, live: boolean) => { ctl.rebuildBookSoon(); if (!live) engine.commit(); };
+  const variants = engine.theme.variants, variant: Binding<string> = { get: () => d.scene.variant ?? variants?.[0]?.key ?? '',
+    set: (v, live) => bind(d.scene, 'variant', (_k, l) => { engine.applyScene(); if (!l) engine.commit(); }).set(v, live) };
   return (
     <aside className="panel left" id="left">
       <div className="sec"><h3>Chủ đề · bối cảnh</h3>
-        {Object.values(THEMES).map(x => <div key={x.key} className={'theme-card' + (x.key === d.theme ? ' on' : '') + (x.comingSoon ? ' soon' : '')} {...clickable(() => ctl.setTheme(x.key))}>
+        {Object.values(THEMES).map(x => <Fragment key={x.key}><div className={'theme-card' + (x.key === d.theme ? ' on' : '') + (x.comingSoon ? ' soon' : '')} {...clickable(() => ctl.setTheme(x.key))}>
           <div className="pv">{x.preview.map(c => <i key={c} style={{ background: c }} />)}</div>
           <div><b>{x.name}</b><small>{x.tagline}</small></div>
           <span className="tag">{x.key === d.theme ? 'Đang dùng' : x.comingSoon ? 'Sắp có' : 'Chọn'}</span>
-        </div>)}
+        </div>
+        {x.key === d.theme && variants && <SelectField label="Phiên bản" seg opts={variants.map(v => [v.key, v.label] as const)} b={variant} />}</Fragment>)}
         <p className="note">Mỗi chủ đề mang theo sàn/nền 3D, ánh sáng, bộ đồ chơi, nền trang, tranh động và hình dán riêng — nội dung trang của bạn được giữ nguyên.</p>
       </div>
       <div className="sec"><h3>Bìa sách 3D</h3>

@@ -10,6 +10,7 @@ import { audioRoutes, gcAudio } from './audio';
 import { authRoutes, type GoogleClient } from './auth/routes';
 import { bookRoutes } from './books';
 import { shareRoutes } from './shares';
+import { gcVideos, videoRoutes } from './videos';
 import { loadSessionUser, type SessionUser } from './auth/sessions';
 import type { Config } from './config';
 import { createDb, type Db, type RunTx } from './db';
@@ -24,7 +25,7 @@ declare module 'fastify' {
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /** `storage`: tests pass an in-memory bucket; by default the S3 bucket from .env, or null (audio routes answer 503). */
-export async function buildApp(config: Config, opts: { google?: GoogleClient; logger?: boolean; storage?: BucketStorage | null } = {}) {
+export async function buildApp(config: Config, opts: { google?: GoogleClient; logger?: boolean; storage?: BucketStorage | null; site?: { indexHtml?: string; ogDefault?: Uint8Array } } = {}) {
   // Vercel sits in front and overwrites x-forwarded-for; without this req.ip (rate limits, likes) is the proxy, shared by everyone
   const app = Fastify({ logger: opts.logger ?? false, trustProxy: true }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
@@ -67,14 +68,15 @@ export async function buildApp(config: Config, opts: { google?: GoogleClient; lo
   app.get('/api/cron/gc', async req => {
     const want = Buffer.from(`Bearer ${config.CRON_SECRET}`), got = Buffer.from(req.headers.authorization ?? '');
     if (!config.CRON_SECRET || got.length !== want.length || !timingSafeEqual(got, want)) throw httpError(404, 'not_found', 'Không tìm thấy.');
-    return { images: await gcAssets(db, storage), audio: storage && await gcAudio(db, storage) };
+    return { images: await gcAssets(db, storage), audio: storage && await gcAudio(db, storage), videos: storage && await gcVideos(db, storage) };
   });
 
   authRoutes(app, opts.google ?? new Google(config.GOOGLE_CLIENT_ID, config.GOOGLE_CLIENT_SECRET, `${config.APP_ORIGIN}/api/auth/google/callback`));
   bookRoutes(app);
   imageRoutes(app);
   audioRoutes(app);
-  shareRoutes(app);
+  videoRoutes(app);
+  shareRoutes(app, opts.site);
   return app;
 }
 export type App = Awaited<ReturnType<typeof buildApp>>;

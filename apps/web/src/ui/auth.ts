@@ -6,19 +6,19 @@ import { ApiError, api } from '../store/api';
 import { cloudAudio, forgetLocal, localAudio, moveLocalToCloud } from '../store/audioLibrary';
 import { CloudDocStore, clearGuest, guestForImport, wipeUserCache, type ConflictChoice } from '../store/CloudDocStore';
 import { hasGuestDoc, IndexedDbDocStore } from '../store/IndexedDbDocStore';
-import type { UrlMap } from '../store/assetUrls';
+import type { UrlMap, VideoUrlMap } from '../store/assetUrls';
 import { SharedDocStore, type MailboxInfo } from '../store/SharedDocStore';
 import { ask } from './ask';
 
 export interface User { id: string; email: string; name: string | null; avatarUrl: string | null }
-export interface BookMeta { id: string; title: string; themeKey: string; version: number; updatedAt: string; shared: boolean; likeCount: number; unreadCount: number; pendingCount: number }
+export interface BookMeta { id: string; title: string; themeKey: string; version: number; updatedAt: string; shared: boolean; likeCount: number; unreadCount: number; pendingCount: number; viewCount: number; lastViewedAt: string | null; hasPassword: boolean; expiresAt: string | null }
 
 interface AccountState {
   user: User | null;
   /** null until /api/me has answered (and after logout, until the reload). */
   store: DocStore | null;
   bookId: string | null;
-  panel: 'shelf' | 'history' | 'mailbox' | null;
+  panel: 'shelf' | 'history' | 'mailbox' | 'templates' | null;
   /** Set while the 409 dialog is open: call with the user's choice. */
   conflict: ((c: ConflictChoice) => void) | null;
   /** This device has a guest book that can still be uploaded. */
@@ -29,8 +29,10 @@ interface AccountState {
   sharing: string | null;
   /** Share-link viewer: why the book could not be shown. */
   sharedError: string | null;
+  /** Share-link viewer: the token of a password-protected link not yet unlocked (the lock screen). */
+  sharedLock: string | null;
 }
-export const useAccount = create<AccountState>(() => ({ user: null, store: null, bookId: null, panel: null, conflict: null, hasGuest: false, guestOffer: false, sharing: null, sharedError: null }));
+export const useAccount = create<AccountState>(() => ({ user: null, store: null, bookId: null, panel: null, conflict: null, hasGuest: false, guestOffer: false, sharing: null, sharedError: null, sharedLock: null }));
 
 const LAST = (u: User) => `bs:lastBook:${u.id}`, ASKED = (u: User) => `bs:guestAsked:${u.id}`;
 const askConflict = () => new Promise<ConflictChoice>(res => useAccount.setState({ conflict: c => { useAccount.setState({ conflict: null }); res(c); } }));
@@ -66,16 +68,33 @@ export function signIn() {
   if (!p) location.href = '/api/auth/google'; // popup blocked: full-page redirect as before
 }
 
-/** /s/<token>: the published copy, no account, no login prompt. */
+/** /s/<token>: the published copy, no account, no login prompt. Gated links answer 401 (lock screen) or 410 (expired). */
 export async function initShared(token: string) {
-  const meta = document.createElement('meta'); meta.name = 'robots'; meta.content = 'noindex'; document.head.append(meta);
+  if (!document.querySelector('meta[name=robots]')) { const meta = document.createElement('meta'); meta.name = 'robots'; meta.content = 'noindex'; document.head.append(meta); }
   try {
     // who is reading decides the letters panel (write / "Thư của tôi" vs. the Google sign-in link); a failure = logged out
-    const [r, user] = await Promise.all([api<{ doc: unknown; like: LikeState; mailbox: MailboxInfo; assetUrls?: UrlMap }>(`/api/s/${encodeURIComponent(token)}`), getMe()]);
-    useAccount.setState({ user, store: new SharedDocStore(token, parseDoc(r.doc), r.like, r.mailbox, r.assetUrls) });
+    const [r, user] = await Promise.all([api<{ doc: unknown; like: LikeState; mailbox: MailboxInfo; assetUrls?: UrlMap; videoUrls?: VideoUrlMap }>(`/api/s/${encodeURIComponent(token)}`), getMe()]);
+    useAccount.setState({ user, sharedLock: null, store: new SharedDocStore(token, parseDoc(r.doc), r.like, r.mailbox, r.assetUrls, r.videoUrls) });
+    countView(token);
   } catch (e) {
-    useAccount.setState({ sharedError: e instanceof ApiError && e.status === 404 ? 'Link này không còn được chia sẻ' : 'Không tải được sách, thử lại sau nhé' });
+    if (e instanceof ApiError && e.code === 'password_required') useAccount.setState({ sharedLock: token });
+    else useAccount.setState({ sharedLock: null, sharedError: e instanceof ApiError && e.status === 404 ? 'Link này không còn được chia sẻ' : e instanceof ApiError && e.status === 410 ? 'Link đã hết hạn' : 'Không tải được sách, thử lại sau nhé' });
   }
+}
+
+/** Lock screen → POST unlock (sets the 7-day cookie) → load the book. Errors are the server's Vietnamese messages. */
+export async function unlockShared(token: string, password: string) {
+  await api(`/api/s/${encodeURIComponent(token)}/unlock`, { method: 'POST', body: { password } });
+  await initShared(token);
+}
+
+/** One view once the page has been visible for 3 s in a row; automation is not counted (the server drops bots, owners and repeats). */
+function countView(token: string) {
+  if (navigator.webdriver) return;
+  let t = 0;
+  const send = () => { document.removeEventListener('visibilitychange', arm); void api(`/api/s/${encodeURIComponent(token)}/view`, { method: 'POST' }).catch(() => undefined); };
+  const arm = () => { clearTimeout(t); if (document.visibilityState === 'visible') t = window.setTimeout(send, 3000); };
+  document.addEventListener('visibilitychange', arm); arm();
 }
 
 export function openBook(id: string) {
@@ -100,8 +119,9 @@ export async function uploadGuest() {
   };
   let doc = await guestForImport().catch(full);
   if (!doc) return;
-  const n = (await localAudio.list().catch(() => ({ count: 0 }))).count;
-  const moved = n && await ask(`Đưa cả ${n} bài nhạc lên tài khoản?`, 'Đưa lên') ? await moveLocalToCloud() : new Map<TrackRef, TrackRef>();
+  const n = (await localAudio.list().catch(() => ({ count: 0 }))).count, v = (await localAudio.voices().catch(() => ({ used: { count: 0 } }))).used.count;
+  const what = [n ? `${n} bài nhạc` : '', v ? `${v} lời nhắn` : ''].filter(Boolean).join(' và ');
+  const moved = what && await ask(`Đưa cả ${what} lên tài khoản?`, 'Đưa lên') ? await moveLocalToCloud() : new Map<TrackRef, TrackRef>();
   if (moved.size) doc = mapTracks(doc, r => moved.get(r) ?? r);
   const { id } = await api<{ id: string }>('/api/import', { method: 'POST', body: { doc } }).catch(full);
   await clearGuest(); await forgetLocal([...moved.keys()]).catch(() => undefined);

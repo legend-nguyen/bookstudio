@@ -33,7 +33,7 @@ export function SceneCanvas({ store, children }: { store: DocStore; children: Re
   }, [store]);
   return (
     <>
-      <canvas id="gl" ref={ref} />
+      <canvas id="gl" ref={ref} tabIndex={-1} />{/* focusable: the lightbox hands focus back to the book */}
       {failed && <div className="shared-gone" role="alert" style={{ zIndex: 100 }}>
         <p>{failed}</p>
         <button className="btn pri" onClick={() => location.reload()}>Tải lại</button>

@@ -1,7 +1,8 @@
 // Music + page-turn sounds (phase 14a), plain Web Audio, owned by the Engine. Nothing is created or downloaded before a
 // user gesture calls unlock(); file tracks stream through <audio> (never decoded whole), generated ones are scheduled live.
-// Graph: deck gain (A/B, for crossfades) → music bus → master → destination; deck → send → shared reverb → music bus; sfx bus → master.
-import { clamp, isUpload, nextIndex, resolveTrack, type MusicSettings, type Page, type TrackRef, type TrackSource } from '@bs/shared';
+// Graph: deck gain (A/B, for crossfades) → music bus → duck → master → destination; deck → send → shared reverb → music bus; sfx bus → master;
+// voice note (phase 20a, decoded whole: clips are ≤ 2 MB) → voice gain → sfx bus, while it plays the duck gain holds the music at 20 %.
+import { clamp, isUpload, nextIndex, resolveTrack, type MusicSettings, type Page, type TrackRef, type TrackSource, type VoiceElement } from '@bs/shared';
 import { kit, paperBuffer, type GenTrack } from './synth';
 import { learnTrack, trackInfo } from './tracks';
 
@@ -11,6 +12,12 @@ interface Deck { gain: GainNode; send: GainNode; el: HTMLAudioElement | null; sr
 
 const PREFS = 'bs:audio', FADE = .8, XFADE = 1.2;
 const dbToGain = (db: number) => 10 ** (db / 20);
+export const DUCK = .2, DUCK_S = .3;
+/** Music under a voice note: a straight 300 ms ramp from wherever the gain is now. */
+export function duckTo(p: Pick<AudioParam, 'value' | 'cancelScheduledValues' | 'setValueAtTime' | 'linearRampToValueAtTime'>, to: number, now: number) {
+  p.cancelScheduledValues(now); p.setValueAtTime(p.value, now); p.linearRampToValueAtTime(to, now + DUCK_S);
+}
+interface Voice { id: string; src: string; buf: AudioBuffer | null; node: AudioBufferSourceNode | null; from: number; len: number; t0: number; at: number; tok: number }
 
 export class AudioManager {
   private ctx: AudioContext | null = null; private master!: GainNode; private bus!: GainNode; private sfx!: GainNode;
@@ -20,6 +27,7 @@ export class AudioManager {
   /** Editor's "Nghe thử": plays even in edit mode. */
   private preview: TrackRef | null = null;
   private idx = 0; private fails = 0; private emitT: ReturnType<typeof setTimeout> | undefined;
+  private duck!: GainNode; private voiceOut!: GainNode; private voice: Voice | null = null; private voiceBufs = new Map<string, Promise<AudioBuffer | null>>(); private voiceTok = 0;
   private paper = new Map<string, AudioBuffer>(); private sample: Promise<AudioBuffer | null> | undefined; private measured = new Map<string, number>();
   /** Visitor's own settings, per device, never in the doc. */
   readonly prefs = { muted: false, volume: 1 };
@@ -39,7 +47,8 @@ export class AudioManager {
     try { (navigator as unknown as { audioSession: { type: string } }).audioSession.type = 'playback'; } catch { /* not Safari 17+: iOS mute switch may silence us */ }
     const ctx = this.ctx = new C({ latencyHint: 'playback' });
     this.master = ctx.createGain(); this.master.connect(ctx.destination);
-    this.bus = ctx.createGain(); this.bus.connect(this.master); this.sfx = ctx.createGain(); this.sfx.connect(this.master);
+    this.duck = ctx.createGain(); this.duck.connect(this.master); this.sfx = ctx.createGain(); this.sfx.connect(this.master);
+    this.bus = ctx.createGain(); this.bus.connect(this.duck); this.voiceOut = ctx.createGain(); this.voiceOut.connect(this.sfx);
     const verb = ctx.createConvolver(); verb.buffer = kit(ctx).impulse; verb.connect(this.bus);
     this.decks = [0, 1].map(() => {
       const gain = ctx.createGain(), send = ctx.createGain(); gain.gain.value = 0; send.gain.value = 0;
@@ -195,6 +204,57 @@ export class AudioManager {
     return this.sample ??= fetch('/sfx/page-turn.mp3').then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))).then(a => ctx.decodeAudioData(a)).catch(() => null);
   }
 
+  /* ---------- voice notes (phase 20a) ---------- */
+  /** Click on a voice element: play it from the start (stopping another), or pause / resume the same one. */
+  toggleVoice(el: VoiceElement) {
+    const v = this.voice;
+    if (v?.id === el.id && v.src === el.src) { if (v.node) this.pauseVoice(); else if (v.buf) void this.startVoice(v); return; } // still loading: ignore
+    this.stopVoice();
+    const from = (el.startMs ?? 0) / 1000, to = el.endMs ? el.endMs / 1000 : Infinity;
+    void this.startVoice(this.voice = { id: el.id, src: el.src, buf: null, node: null, from, len: to - from, t0: 0, at: 0, tok: ++this.voiceTok });
+  }
+  /** A clip playing with sound (the video lightbox) holds the music down like a voice note. */
+  duckFor(on: boolean) { if (on) this.stopVoice(); if (this.ctx) duckTo(this.duck.gain, on ? DUCK : 1, this.ctx.currentTime); }
+  stopVoice() { const v = this.voice; if (!v) return; this.voice = null; v.tok = -1; this.halt(v); this.unduck(); }
+  /** The note playing (or loading) and how far it is, 0–1; null when none. Polled by the Engine's frame loop. */
+  voiceProgress(): { id: string; p: number; playing: boolean } | null {
+    const v = this.voice; if (!v) return null;
+    const at = v.node && this.ctx ? this.ctx.currentTime - v.t0 : v.at;
+    return { id: v.id, p: v.buf && v.len > 0 ? clamp(at / v.len, 0, 1) : 0, playing: !!v.node || !v.buf };
+  }
+  /** A note is playing or about to (the slideshow waits for it). */
+  get voiceBusy() { return !!this.voice && (!!this.voice.node || !this.voice.buf); }
+  private async startVoice(v: Voice) {
+    const ctx = this.unlock(); if (!ctx) { this.voice = null; return; }
+    if (!v.buf) {
+      const buf = await this.decodeVoice(ctx, v.src);
+      if (v.tok !== this.voiceTok || this.dead) return; // another note / stopped meanwhile
+      if (!buf) { this.voice = null; return; }
+      v.buf = buf; v.len = Math.min(v.len, buf.duration - v.from);
+    }
+    if (v.at >= v.len - .05) v.at = 0; // ended: play again from the start
+    const n = v.node = ctx.createBufferSource(); n.buffer = v.buf; n.connect(this.voiceOut);
+    this.voiceOut.gain.value = this.prefs.volume; v.t0 = ctx.currentTime - v.at;
+    n.onended = () => { if (v.node === n) { v.node = null; v.at = v.len; if (this.voice === v) { this.voice = null; this.unduck(); } } };
+    n.start(0, v.from + v.at, v.len - v.at);
+    duckTo(this.duck.gain, DUCK, ctx.currentTime);
+  }
+  private pauseVoice() { const v = this.voice!; v.at = this.ctx!.currentTime - v.t0; this.halt(v); this.unduck(); }
+  private halt(v: Voice) { const n = v.node; v.node = null; if (n) { n.onended = null; try { n.stop(); } catch { /* not started yet */ } n.disconnect(); } }
+  private unduck() { if (this.ctx) duckTo(this.duck.gain, 1, this.ctx.currentTime); }
+  // shortcut: a clip the browser cannot decode (e.g. webm/opus on an old iPhone) just stays silent; transcode on upload if that shows up
+  private decodeVoice(ctx: AudioContext, ref: string) {
+    let p = this.voiceBufs.get(ref);
+    if (!p) {
+      p = this.host.trackSource(ref as TrackRef).then(async s => {
+        if (!s) return null;
+        try { return await ctx.decodeAudioData(await (await fetch(s.url)).arrayBuffer()); } finally { s.release?.(); }
+      }).catch(() => null);
+      this.voiceBufs.set(ref, p); void p.then(b => { if (!b) this.voiceBufs.delete(ref); }); // a failed fetch may work next click
+    }
+    return p;
+  }
+
   private savePrefs() { try { localStorage.setItem(PREFS, JSON.stringify(this.prefs)); } catch { /* storage off: this visit only */ } }
   private onVis = () => {
     const c = this.ctx; if (!c || c.state === 'closed') return;
@@ -213,6 +273,6 @@ export class AudioManager {
   dispose() {
     if (this.dead) return; this.dead = true;
     clearTimeout(this.emitT); document.removeEventListener('visibilitychange', this.onVis);
-    this.decks.forEach(d => this.clear(d)); void this.ctx?.close(); this.ctx = null;
+    this.stopVoice(); this.decks.forEach(d => this.clear(d)); void this.ctx?.close(); this.ctx = null;
   }
 }

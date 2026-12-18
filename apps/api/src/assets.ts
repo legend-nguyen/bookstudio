@@ -6,9 +6,10 @@ import { and, eq, inArray, isNotNull, lt, ne, or, sql, type SQL } from 'drizzle-
 import { imageSize } from 'image-size';
 import { z } from 'zod';
 import type { App } from './app';
+import { dropBookLetters } from './audio';
 import { notFound, Params, UUID } from './books';
 import type { Db, Tx } from './db';
-import { assets, books, sessions, users } from './db/schema';
+import { assets, bookShares, books, sessions, users } from './db/schema';
 import { httpError } from './errors';
 import { AUDIO_CACHE as IMMUTABLE, sweepOrphans, type BucketStorage } from './storage';
 
@@ -69,7 +70,7 @@ const keysOf = (rows: { k: string | null; t: string | null }[]) => rows.flatMap(
 const ref = (col: string) => sql.raw(`strpos(${col}::text, 'asset:' || a.id::text) > 0`);
 
 /** Deletes the ready images matching `where` (alias `a`) that no live book, revision or published share of their owner
- *  references, then their bucket objects (a failed bucket delete leaves orphans for the daily gc sweep). */
+ *  references and no video clip has as its poster, then their bucket objects (a failed bucket delete leaves orphans for the daily gc sweep). */
 async function deleteUnused(db: Db, storage: BucketStorage | null, where: SQL) {
   // each candidate owner's docs are cast to text once (not once per asset); compared as text so a malformed match can't fail a ::uuid cast
   const r = await db.execute<{ k: string | null; t: string | null }>(sql`
@@ -81,6 +82,7 @@ async function deleteUnused(db: Db, storage: BucketStorage | null, where: SQL) {
     used as materialized (select distinct o, m.x[1] id from docs cross join lateral regexp_matches(d, 'asset:([0-9a-f-]{36})', 'g') as m(x))
     delete from assets a where a.status = 'ready' and ${where}
       and not exists (select 1 from used u where u.o = a.owner_id and u.id = a.id::text)
+      and not exists (select 1 from video_clips v where v.poster_asset_id = a.id)
     returning a.storage_key as k, a.thumb_key as t`);
   if (storage) await storage.delete(keysOf(r.rows));
   return r.rowCount ?? 0;
@@ -92,13 +94,19 @@ export const deleteBookImages = (db: Db, storage: BucketStorage | null, ownerId:
   or exists (select 1 from book_revisions r where r.book_id = ${bookId} and ${ref('r.doc')})
   or exists (select 1 from book_shares s where s.book_id = ${bookId} and ${ref('s.published_doc')}))`);
 
+/** These images of the owner (a deleted clip's poster), unless a book, revision, share or clip still uses them. */
+export const deleteImages = (db: Db, storage: BucketStorage | null, ownerId: string, ids: string[]) =>
+  deleteUnused(db, storage, sql`a.owner_id = ${ownerId} and a.id in (${sql.join(ids.map(i => sql`${i}::uuid`), sql`, `)})`);
+
 /** npm run assets:gc + the daily cron — 'pending' uploads older than 1 h; ready images older than 1 day that no live book,
  *  revision or published share of their owner references; objects under images/ that no row names. */
 export async function gcAssets(db: Db, storage: BucketStorage | null) {
   const cols = { k: assets.storageKey, t: assets.thumbKey };
   // books deleted in 'Sách của tôi' go for good (revisions, shares, stats, letters by FK cascade); their images were already
   // dropped by DELETE /api/books/:id, or are swept as unused right below
+  const wishes = await dropBookLetters(db, sql`select ${books.id} from ${books} where ${books.deletedAt} is not null`); // visitors' voice clips do not cascade with them
   await db.delete(books).where(isNotNull(books.deletedAt));
+  if (storage) await storage.delete(wishes);
   await db.delete(sessions).where(lt(sessions.expiresAt, sql`now()`)); // else every sign-in leaves a row forever
   const pending = await db.delete(assets).where(and(eq(assets.status, 'pending'), lt(assets.createdAt, sql`now() - interval '1 hour'`))).returning(cols);
   // 50 owners per statement: one statement would hold every owner's docs as text at once, and a timeout would undo all of it.
@@ -111,6 +119,8 @@ export async function gcAssets(db: Db, storage: BucketStorage | null) {
     await storage.delete(keysOf(pending));
     // objects under 1 h old are skipped: a presigned PUT may land before a row that is still being written
     orphans = await sweepOrphans(storage, 'images/', async b => keysOf(await db.select(cols).from(assets).where(or(inArray(assets.storageKey, b), inArray(assets.thumbKey, b)))), Date.now() - 3_600_000);
+    // link-preview JPEGs (phase 17) no share points at any more: replaced, failed checks, hard-deleted books
+    orphans += await sweepOrphans(storage, 'shares/', async b => (await db.select({ k: bookShares.ogKey }).from(bookShares).where(inArray(bookShares.ogKey, b))).map(r => r.k), Date.now() - 3_600_000);
   }
   return { pending: pending.length, unused, orphans };
 }

@@ -43,6 +43,41 @@
       "when": 1797259029790,
       "tag": "0005_drop_asset_blobs",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797515780173,
+      "tag": "0006_share_pack",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797517274320,
+      "tag": "0007_share_og",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797520364494,
+      "tag": "0008_voice_notes",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797521530221,
+      "tag": "0009_voice_wishes",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797522776094,
+      "tag": "0010_video_clips",
+      "breakpoints": true
     }
   ]
 }

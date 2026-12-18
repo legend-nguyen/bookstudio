@@ -1,6 +1,6 @@
 // The owner's "Hộp thư" (phase 13b): letters of the open cloud book, filters, approve / unpublish / delete / block, and
-// "Đưa vào sách" (a bubble with msgRef on a page). Lazy-loaded from <AccountLayer>; visitors never download it.
-import { PY, type BubbleElement } from '@bs/shared';
+// "Đưa vào sách" (a bubble with msgRef on a page; a voice element for a voice wish, phase 20b). Lazy-loaded from <AccountLayer>; visitors never download it.
+import { PY, type BubbleElement, type VoiceElement } from '@bs/shared';
 import { useEffect, useRef, useState } from 'react';
 import { mkCanvas } from '../core/canvas';
 import { fontCss, wrapLines } from '../core/render';
@@ -11,11 +11,11 @@ import type { CloudDocStore } from '../store/CloudDocStore';
 import { ask } from './ask';
 import { useAccount } from './auth';
 import { useEngine } from './engineContext';
-import { Avatar, errText, LetterCard, trapKeys, useMailLook, usePaged, type Visibility } from './Letters';
+import { Avatar, errText, LetterCard, trapKeys, useMailLook, usePaged, VoiceWish, type Visibility, type WishVoice } from './Letters';
 
 interface Letter {
   id: number; sender: { id: string; name: string | null; avatarUrl: string | null }; body: string; allowPublic: boolean;
-  visibility: Visibility; createdAt: string; readAt: string | null; inBook: boolean;
+  visibility: Visibility; createdAt: string; readAt: string | null; inBook: boolean; voice: (WishVoice & { id: string }) | null;
 }
 interface Blocked { userId: string; name: string | null; avatarUrl: string | null }
 type Filter = 'unread' | 'all' | 'pending' | 'public';
@@ -106,6 +106,7 @@ export default function Mailbox() {
                 <div className="mb-item" role="button" tabIndex={0} aria-expanded={open} onClick={() => toggle(l)}
                   onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(l); } }}>
                   <LetterCard look={look} i={i} name={l.sender.name} avatarUrl={l.sender.avatarUrl} createdAt={l.createdAt} body={l.body} clamp={!open}>
+                    {l.voice && <VoiceWish src={`/api/messages/${l.id}/voice-url`} voice={l.voice} />}
                     <div className="mb-foot">
                       {!l.readAt && <span className="mb-badge-v new">Mới</span>}
                       {l.visibility === 'public' && <span className="mb-badge-v public">Công khai</span>}
@@ -170,17 +171,23 @@ function PagePicker({ engine, onCancel, onOk }: { engine: Engine; onCancel: () =
   );
 }
 
-/** Adds a bubble quoting the letter in the first free spot of page `i`, then opens the editor on it, selected. */
+/** Adds a bubble quoting the letter (a voice element for a voice wish) in the first free spot of page `i`, then opens the editor on it, selected. */
 function putInBook(engine: Engine, l: Letter, i: number) {
   const th = engine.theme, page = engine.doc.pages[i]!;
-  const el = newElement('bubble', th.palette, { text: `“${l.body}” — ${l.sender.name || 'Khách'}`, msgRef: String(l.id), size: 22, w: 440 }, th.alias) as BubbleElement;
-  const [, cx] = mkCanvas(1, 1), pad = Math.max(16, el.size * .7);
-  cx.font = fontCss(el);
-  el.h = Math.min(PY - 48, Math.ceil(wrapLines(cx, el.text, el.w - pad * 2).length * el.size * (el.lh || 1.25) + pad * 1.4));
+  const el = l.voice ? newElement('voice', th.palette, { src: `audio:${l.voice.id}`, label: `Lời chúc của ${l.sender.name || 'Khách'}`.slice(0, 60), msgRef: String(l.id),
+    durationMs: l.voice.durationMs, ...(l.voice.peaks ? { peaks: l.voice.peaks } : {}) }, th.alias) as VoiceElement : bubble(engine, l);
   [el.x, el.y] = freeSpot(page.elements, el.w, el.h);
   page.elements.push(el);
   engine.markDirty(page.id); engine.commit();
   engine.setTab('page'); engine.setMode('edit');
   engine.goTo(engine.book.spreadOfPage(i));
   engine.setSelection(page.id, el.id);
+}
+function bubble(engine: Engine, l: Letter) {
+  const th = engine.theme;
+  const el = newElement('bubble', th.palette, { text: `“${l.body}” — ${l.sender.name || 'Khách'}`, msgRef: String(l.id), size: 22, w: 440 }, th.alias) as BubbleElement;
+  const [, cx] = mkCanvas(1, 1), pad = Math.max(16, el.size * .7);
+  cx.font = fontCss(el);
+  el.h = Math.min(PY - 48, Math.ceil(wrapLines(cx, el.text, el.w - pad * 2).length * el.size * (el.lh || 1.25) + pad * 1.4));
+  return el;
 }

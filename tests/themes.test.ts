@@ -29,6 +29,7 @@ describe.each(themes.map(t => [t.key, t] as const))('theme %s', (key, th) => {
     const doc = parseDoc(JSON.parse(JSON.stringify(th.defaultDoc(th))));
     expect(doc.theme).toBe(key);
     [doc.cover, ...doc.pages].forEach(ownAssets);
+    if (th.variants) expect(th.variants.map(v => v.key)).toContain(doc.scene.variant ?? th.variants[0]!.key);
   });
 
   it('its own page templates parse and use only this theme\'s assets', () => {
@@ -62,4 +63,29 @@ it('sea crab scuttles within its range and raises its claws in the threat window
   const rig = g.children[0]!, arm = rig.children[0]!.children.find(o => o.children.length === 4)!; // torso → first claw arm
   for (let t = 0; t < 16; t += .05) { tick(t); expect(Math.abs(rig.position.x)).toBeLessThanOrEqual(.3 + 1e-9); }
   tick(1); const rest = arm.rotation.x; tick(3.75); expect(arm.rotation.x).toBeLessThan(rest - 1);
+});
+
+it('winter variants swap only their own objects (room kept) and dispose what they remove', () => {
+  const scene = new THREE.Scene(), env = (THEMES.winter as Theme).buildEnvironment(scene, {} as THREE.WebGLRenderer), room = [...scene.children];
+  const variant = () => scene.children.filter(o => !room.includes(o));
+  env.setVariant!(undefined); const xmas = variant(); expect(xmas).toHaveLength(1);
+  let disposed = 0; xmas[0]!.traverse(o => (o as THREE.Mesh).geometry?.addEventListener('dispose', () => disposed++));
+  env.setVariant!('winter'); env.update(.016, 1, false, true);
+  expect(scene.children.slice(0, room.length)).toEqual(room); expect(variant()).toHaveLength(1); expect(variant()[0]).not.toBe(xmas[0]); expect(disposed).toBeGreaterThan(0);
+  const w = variant()[0]; env.setVariant!('winter'); expect(variant()[0]).toBe(w); // same key: no rebuild
+  env.setVariant!('christmas'); env.update(.016, 2, false, true); expect(variant()).toHaveLength(1);
+  env.dispose(); expect(scene.children).toHaveLength(0);
+});
+
+it('tet variants rebuild only the big tree, the blossom toy follows the variant, petals freeze when paused', () => {
+  const th = THEMES.tet as Theme, scene = new THREE.Scene(), env = th.buildEnvironment(scene, {} as THREE.WebGLRenderer), room = [...scene.children];
+  const variant = () => scene.children.filter(o => !room.includes(o));
+  const toy = th.toys.blossom!.build({ ...th.toys.blossom!.props }), tick = toy.userData.tick as () => void, flowers = toy.children.find(o => o instanceof THREE.InstancedMesh)!;
+  const col = () => { const c = new THREE.Color(); flowers.getColorAt(0, c); return c.getHexString(); };
+  env.setVariant!(undefined); tick(); const mai = col(), tree = variant()[0];
+  env.setVariant!('dao'); tick(); expect(col()).not.toBe(mai); expect(variant()).toHaveLength(1); expect(variant()[0]).not.toBe(tree);
+  expect(scene.children.slice(0, room.length)).toEqual(room);
+  const petals = room.find(o => o instanceof THREE.InstancedMesh)!, m = () => Array.from(petals.instanceMatrix.array);
+  env.update(.016, 1, false, true); const a = m(); env.update(.016, 2, true, true); expect(m()).toEqual(a); env.update(.016, 2, false, true); expect(m()).not.toEqual(a);
+  env.dispose(); expect(scene.children).toHaveLength(0);
 });

@@ -7,3 +7,5 @@ export * from './geometry';
 export * from './share';
 export * from './tokens';
 export * from './music';
+export * from './viewer';
+export * from './video';

@@ -4,12 +4,12 @@ import { ASSET_REF, DATA_URL, deepClone, mapStrings, parseDoc, type Doc, type Do
 import type { Engine } from '../core/engine';
 import { hex, ImageError, normalizeImage } from '../core/images/normalize';
 import { ApiError, api } from './api';
-import { AssetUrls, type UrlMap } from './assetUrls';
+import { AssetUrls, VideoUrls, type UrlMap, type VideoUrlMap } from './assetUrls';
 import { localSource, putFile, saveCloudGain, saveLocalGain, signedSource } from './audioLibrary';
 import { blobToDataUrl, IndexedDbDocStore, tx } from './IndexedDbDocStore';
 
 interface Cached { doc: Doc; base: number; dirty: boolean }
-interface Remote { version: number; doc: Doc; likeCount?: number; unreadCount?: number; pendingCount?: number; assetUrls?: UrlMap }
+interface Remote { version: number; doc: Doc; likeCount?: number; unreadCount?: number; pendingCount?: number; assetUrls?: UrlMap; videoUrls?: VideoUrlMap }
 /** The owner's letters waiting: unread, and public ones waiting for approval. */
 export interface LetterCounts { unread: number; pending: number }
 export type ConflictChoice = 'local' | 'server';
@@ -42,6 +42,7 @@ export class CloudDocStore implements DocStore {
   private afterAttach: (() => Promise<void>) | null = null;
   // signed URLs come with every GET of the book; images not (yet) in the map go through the same-origin 302 route
   private urls = new AssetUrls((id, z) => '/api/assets/' + id + (z === 'thumb' ? '?size=thumb' : ''), fetchUrls);
+  private videos = new VideoUrls(() => { if (!this.closed) void this.refresh(); });
 
   private gotLikes: (n: number) => void = () => {};
   private likeCount = new Promise<number>(res => { this.gotLikes = res; });
@@ -55,7 +56,7 @@ export class CloudDocStore implements DocStore {
   async getLike(): Promise<LikeState> { return { count: await this.likeCount, liked: false, canToggle: false, reason: 'owner' }; }
   onLetters(f: () => void) { this.letterSubs.add(f); return () => { this.letterSubs.delete(f); }; }
   setLetters(c: LetterCounts) { this.letters = c; this.letterSubs.forEach(f => f()); }
-  private got(r: Remote) { this.urls.set(r.assetUrls); this.gotLikes(r.likeCount ?? 0); this.setLetters({ unread: r.unreadCount ?? 0, pending: r.pendingCount ?? 0 }); }
+  private got(r: Remote) { this.urls.set(r.assetUrls); this.videos.set(r.videoUrls); this.gotLikes(r.likeCount ?? 0); this.setLetters({ unread: r.unreadCount ?? 0, pending: r.pendingCount ?? 0 }); }
   // no polling (Neon scales to zero): the counts and a newer server copy come when the tab is looked at again
   private onVisible = () => { if (document.visibilityState === 'visible' && this.engine && !this.closed) void this.refresh(); };
   private get key() { return `user:${this.userId}:book:${this.bookId}`; }
@@ -150,6 +151,7 @@ export class CloudDocStore implements DocStore {
     const ref = 'asset:' + r.id; this.refs.add(ref); return ref;
   }
   assetUrl(ref: string, size: ImageSize = 'full') { return ref.startsWith('asset:') ? this.urls.url(ref.slice(6), size) : ref; }
+  videoUrl(ref: string) { return this.videos.url(ref); }
   listAssets() { return [...this.refs]; }
   // the server file goes with `npm run assets:gc` once nothing references it
   removeAsset(ref: string) { this.refs.delete(ref); }
