@@ -1,5 +1,5 @@
-// npm run storage:cors [-- --dev] — sets the bucket's CORS (songs + images) through the S3 API (PutBucketCors), then reads it back.
-// Origins: APP_ORIGIN, plus http://localhost:5173 when APP_ORIGIN is localhost or with --dev.
+// npm run storage:cors [-- --dev] [https://prod.origin ...] — sets the bucket's CORS (songs + images) through the S3 API (PutBucketCors), then reads it back.
+// Origins: APP_ORIGIN, plus http://localhost:5173 when APP_ORIGIN is localhost or with --dev, plus any extra origin URLs passed on the CLI.
 import { createHash } from 'node:crypto';
 import { GetBucketCorsCommand, PutBucketCorsCommand } from '@aws-sdk/client-s3';
 import { loadConfig, loadEnv } from '../src/config';
@@ -15,8 +15,9 @@ const HINT = {
 loadEnv();
 const config = loadConfig(), c = s3Config(config);
 if (!c) { console.error('Thiếu cấu hình S3_* trong .env (xem .env.example).'); process.exit(1); }
-const dev = process.argv.includes('--dev') || /^http:\/\/localhost(:|$)/.test(config.APP_ORIGIN);
-const origins = [...new Set([config.APP_ORIGIN, ...(dev ? ['http://localhost:5173'] : [])])];
+const args = process.argv.slice(2), dev = args.includes('--dev') || /^http:\/\/localhost(:|$)/.test(config.APP_ORIGIN);
+const extra = args.filter(a => a !== '--dev').map(s => new URL(s).origin);
+const origins = [...new Set([config.APP_ORIGIN, ...(dev ? ['http://localhost:5173'] : []), ...extra])];
 const client = s3Client(c);
 // PutBucketCors requires an integrity header; the SDK now sends CRC32, some S3-compatible stores still want Content-MD5
 client.middlewareStack.add(next => async args => {

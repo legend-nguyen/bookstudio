@@ -14,7 +14,7 @@ import { gcVideos, videoRoutes } from './videos';
 import { loadSessionUser, type SessionUser } from './auth/sessions';
 import type { Config } from './config';
 import { createDb, type Db, type RunTx } from './db';
-import { httpError } from './errors';
+import { HttpError, httpError } from './errors';
 import { s3Config, s3Storage, type BucketStorage } from './storage';
 
 declare module 'fastify' {
@@ -46,10 +46,10 @@ export async function buildApp(config: Config, opts: { google?: GoogleClient; lo
 
   app.setErrorHandler((err: Error & { statusCode?: number; code?: string }, req, reply) => {
     if (hasZodFastifySchemaValidationErrors(err)) return reply.code(400).send({ error: { code: 'bad_request', message: err.message } });
-    const status = err.statusCode ?? 500;
-    if (status >= 500) req.log.error(err);
-    const code = status >= 500 ? 'internal' : err.code ?? (status === 429 ? 'rate_limited' : 'error');
-    return reply.code(status).send({ error: { code, message: status >= 500 ? 'Lỗi máy chủ.' : err.message } });
+    const status = err.statusCode ?? 500, hide = !(err instanceof HttpError) && status >= 500;
+    if (hide) req.log.error(err);
+    const code = hide ? 'internal' : err.code ?? (status === 429 ? 'rate_limited' : 'error');
+    return reply.code(status).send({ error: { code, message: hide ? 'Lỗi máy chủ.' : err.message } });
   });
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: { code: 'not_found', message: 'Không tìm thấy.' } }));
 

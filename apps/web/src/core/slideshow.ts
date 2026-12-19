@@ -40,7 +40,9 @@ export class Slideshow {
     const h = this.host, s = h.spread();
     this.set({ on: true, playing: true, ended: false });
     if (h.settings().startFromCover && s > 0) { h.goTo(0); this.wait(COVER_MS + s * LEAF_MS); }
-    else this.wait(s ? this.dwellMs(s) : COVER_MS);
+    else if (s) this.wait(this.dwellMs(s));
+    else if (h.maxSpread() > 0) { h.goTo(1); this.wait(this.dwellMs(1)); } // the cover is already on screen: opening it is the visible answer to the click
+    else this.wait(COVER_MS);
   }
   stop() { this.clear(); if (this.state.on) this.set({ on: false, playing: false, ended: false }); }
   pause() { if (!this.state.playing) return; this.left = Math.max(0, this.due - Date.now()); this.clear(); this.set({ playing: false }); }

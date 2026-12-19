@@ -436,7 +436,8 @@ body.edit .nav .acct,body.edit .nav .acct-login,body.edit .nav .share-btn{displa
 .music-pop .mctl{display:flex;justify-content:space-between}
 .music-pop .mctl button{text-align:center;font-size:16px;min-width:40px}
 .music-pop input[type=range]{width:100%;accent-color:var(--accent)}
-body.edit .nav .music{display:none}
+body.edit .nav .music,body.edit .nav .slide-ic{display:none}
+.slide-ic{font-size:13px;padding-left:3px;pointer-events:auto} /* .nav is pointer-events:none */
 .qpick{display:flex;flex-direction:column}
 /* ⚙ popover: never taller than the screen; phone landscape (≈ 230–320 px under the nav) → 2-column picker; narrow → full-width sheet under the nav */
 .qpop{max-height:calc(100dvh - 100px);overflow:auto;overscroll-behavior:contain}
@@ -462,6 +463,8 @@ html.slideshow:has(.slidebar.idle) #gl{cursor:none}
 .slide-end{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:31;padding:22px 26px;border-radius:22px;background:rgba(38,18,5,.86);border:1px solid var(--hair);text-align:center;color:var(--cream)}
 .slide-end p{font:700 20px var(--sans);margin-bottom:14px}
 .slide-end .btns{display:flex;gap:8px;justify-content:center}
+.slide-end .btn{min-width:110px;height:40px;padding:0 18px;font-size:14px}
+.slide-end .btn:not(.pri){background:transparent;color:var(--cream);border-color:var(--hair)}.slide-end .btn:not(.pri):hover{background:rgba(255,245,224,.12)}
 .lightbox{position:fixed;inset:0;z-index:70;background:color-mix(in srgb,var(--wood) 22%,rgba(8,4,1,.94));color:var(--cream);outline:none}
 .lb-stage{position:absolute;inset:0 0 76px;display:grid;place-items:center;overflow:hidden;touch-action:none}
 .lb-stage.clip{touch-action:auto}

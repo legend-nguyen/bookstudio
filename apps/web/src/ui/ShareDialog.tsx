@@ -3,7 +3,7 @@ import { keepVideos, parseDoc, RIGHTS_LABEL, trackRefs, VIDEO_RIGHTS_LABEL, vide
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { subscribeUserTracks, userTracks } from '../core/audio/tracks';
 import { loadTheme } from '../themes';
-import { api } from '../store/api';
+import { ApiError, api } from '../store/api';
 import type { UrlMap } from '../store/assetUrls';
 import { cloudAudio } from '../store/audioLibrary';
 import { CloudDocStore } from '../store/CloudDocStore';
@@ -27,7 +27,7 @@ const urlOf = (m?: UrlMap) => (ref: string, size: ImageSize = 'full') => {
 };
 
 interface ShareState { enabled: boolean; url: string | null; autoUpdate: boolean; publishedVersion: number | null; publishedAt: string | null; hasUnpublishedChanges: boolean; hasPassword: boolean; expiresAt: string | null; viewCount: number; lastViewedAt: string | null;
-  og: { url: string; title: string; description: string; image: string } | null; ogHash: string | null }
+  og: { url: string; title: string; description: string; image: string } | null; ogHash: string | null; ogUpload?: boolean }
 
 export default function ShareDialog({ id }: { id: string }) {
   const engine = useEngine(), user = useAccount(s => s.user), store = useAccount(s => s.store), bookId = useAccount(s => s.bookId);
@@ -43,14 +43,14 @@ export default function ShareDialog({ id }: { id: string }) {
   const got = (s: ShareState, force = false, d = doc, au = assetUrl) => {
     setSt(s);
     // a password link never shows its preview picture (the server serves the generic one): nothing to draw
-    if (!d || !store || !s.enabled || s.hasPassword || s.publishedVersion === null || s.hasUnpublishedChanges || (id === bookId && store instanceof CloudDocStore && store.dirty)) return;
+    if (!d || !store || !s.enabled || s.ogUpload === false || s.hasPassword || s.publishedVersion === null || s.hasUnpublishedChanges || (id === bookId && store instanceof CloudDocStore && store.dirty)) return;
     setOgBusy(true);
     void (async () => {
       // as published: without the clips whose rights are not confirmed (their posters must not reach a public picture)
       const ok = new Set((await videoLib.list()).clips.filter(c => c.rightsConfirmed).map(c => c.id)), pub = keepVideos(d, i => ok.has(i));
       if (force || s.ogHash !== await coverHash(pub)) setSt(await uploadOg<ShareState>(id, pub, au));
     })()
-      .catch(() => engine.toast('Chưa tạo được ảnh xem trước')).finally(() => setOgBusy(false));
+      .catch((e: unknown) => engine.toast(e instanceof ApiError ? e.message : 'Chưa tạo được ảnh xem trước')).finally(() => setOgBusy(false));
   };
   useEffect(() => {
     if (!user) return;
@@ -121,7 +121,7 @@ export default function ShareDialog({ id }: { id: string }) {
             <img src={rel(st.og.image)} alt="" width={1200} height={630} />
             <figcaption><small>{new URL(st.og.url).host}</small><b>{st.og.title}</b><span>{st.og.description}</span></figcaption>
           </figure>}
-          {!st.hasPassword && <div className="btns"><button className="btn" disabled={busy || ogBusy || st.hasUnpublishedChanges} title={st.hasUnpublishedChanges ? 'Bấm “Cập nhật bản chia sẻ” trước' : undefined} onClick={() => got(st, true)}>{ogBusy ? 'Đang tạo ảnh xem trước…' : 'Tạo lại ảnh xem trước'}</button></div>}
+          {!st.hasPassword && st.ogUpload !== false && <div className="btns"><button className="btn" disabled={busy || ogBusy || st.hasUnpublishedChanges} title={st.hasUnpublishedChanges ? 'Bấm “Cập nhật bản chia sẻ” trước' : undefined} onClick={() => got(st, true)}>{ogBusy ? 'Đang tạo ảnh xem trước…' : 'Tạo lại ảnh xem trước'}</button></div>}
           <p className="muted">Zalo, Facebook có thể giữ ảnh xem trước cũ một thời gian. “Tạo link mới” luôn cho ảnh mới.</p>
           <p className="share-stat">{views(st.viewCount, st.lastViewedAt)}<ShareBadges hasPassword={st.hasPassword} expiresAt={st.expiresAt} /></p>
           <label><input type="checkbox" checked={st.hasPassword || editPw} disabled={busy} onChange={e => togglePw(e.target.checked)} /> Bảo vệ bằng mật khẩu</label>

@@ -103,6 +103,18 @@ describe('preview image', () => {
     expect((await other.call({ method: 'POST', url: `/api/books/${id}/share/og-upload`, payload: { bytes: 500 } })).statusCode).toBe(404);
   });
 
+  it('503 storage_off and ogUpload: false without a bucket', async () => {
+    const bare = await buildApp(config, { storage: null });
+    try {
+      const owner = await signIn(bare, 'owner');
+      const id = (await owner.call({ method: 'POST', url: '/api/books', payload: { doc: defaultDoc() } })).json().id as string;
+      const st = (await owner.call({ method: 'PUT', url: `/api/books/${id}/share`, payload: { enabled: true } })).json();
+      expect(st.ogUpload).toBe(false);
+      const res = await owner.call({ method: 'POST', url: `/api/books/${id}/share/og-upload`, payload: { bytes: 500 } });
+      expect([res.statusCode, res.json().error]).toEqual([503, { code: 'storage_off', message: 'Máy chủ chưa được cấu hình kho lưu ảnh.' }]);
+    } finally { await bare.close(); }
+  });
+
   it.each([
     ['password', { password: 'bí mật' }],
     ['expired', { expiresAt: '2001-01-01T00:00:00Z' }],

@@ -75,7 +75,7 @@ export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql
   for (let x = -6.6; x < 6.7; x += .6) wainscot.push(box(.5, .62, .02, x + .25, .47, BZ + .045, '#694329', .01)); // raised panels
   const wall = new THREE.Mesh(merge([[new THREE.ShapeGeometry(back).translate(0, 0, BZ), plaster], box(14, .95, .04, 0, .475, BZ + .02, panel), box(14, .05, .08, 0, .95, BZ + .04, rail),
     box(14, .08, .05, 0, .04, BZ + .06, rail), ...wainscot, ...side(LX, Math.PI / 2), ...side(RX, -Math.PI / 2),
-    box(14, .14, .14, 0, WH - .07, BZ + .07, rail), ...[-4, -1, 1, 4].map(z => box(14, .1, .12, 0, WH - .05, z, rail))]), vc(.92)); // ceiling beam line
+    box(14, .14, .14, 0, WH - .07, BZ + .07, rail)]), vc(.92)); // crown moulding only: free-standing ceiling beams crossed the camera and hid the book on portrait phones
   wall.receiveShadow = true; add(wall);
 
   // window: dark wood frame + cross mullions, inner sill; outside: snow on the sill and in the pane corners

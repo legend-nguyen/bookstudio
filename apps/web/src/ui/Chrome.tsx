@@ -6,7 +6,7 @@ import { AccountMenu, ShareButton } from './Account';
 import { useAccount } from './auth';
 import { LogoMark } from './LogoMark';
 import { MusicButton, QualityButton } from './MusicPlayer';
-import { SlideshowButton } from './Slideshow';
+import { SlideshowButton, startSlideshow } from './Slideshow';
 import { useDoc, useEngine, useSiteDoc } from './engineContext';
 import { useUi } from './store';
 
@@ -21,6 +21,7 @@ export function SiteNav() {
         <span id="brand">{ll && <LogoMark tight />}{ll ? brand.slice(2) : brand}</span>
       </a>
       <div className="nav-r">
+      <button className="music-btn slide-ic" aria-label="Trình chiếu" title="Trình chiếu (P)" onClick={() => startSlideshow(engine)}>{'▶\uFE0E'}</button>
       <MusicButton />
       <QualityButton />
       {!useShared() && <><ShareButton /><AccountMenu /></>}

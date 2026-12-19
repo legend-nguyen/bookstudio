@@ -36,10 +36,9 @@ it('spread time = longest of the pages’ own times and the book’s, clamped', 
   expect(spreadSeconds({} as Doc, [])).toBe(6); // older docs: defaults
 });
 
-it('plays cover → every spread → closes, honouring per-spread times', () => {
+it('opens the closed book at once → every spread → closes, honouring per-spread times', () => {
   const { h, s } = show(3, { 2: 10 });
-  s.start();
-  vi.advanceTimersByTime(COVER_MS); expect(h.spread).toBe(1);
+  s.start(); expect(h.spread).toBe(1); // from the closed cover it opens at once
   vi.advanceTimersByTime(5999); expect(h.spread).toBe(1);
   vi.advanceTimersByTime(1); expect(h.spread).toBe(2);
   vi.advanceTimersByTime(9999); expect(h.spread).toBe(2); // this spread asked for 10 s

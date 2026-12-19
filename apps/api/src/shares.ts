@@ -63,7 +63,8 @@ export function shareRoutes(app: App, site: { indexHtml?: string; ogDefault?: Ui
       guestbookEnabled: !!s?.guestbookEnabled, guestbookAutoApprove: !!s?.guestbookAutoApprove,
       hasPassword: !!s?.passwordHash, expiresAt: s?.expiresAt ?? null, viewCount: r.views ?? 0, lastViewedAt: r.lastViewedAt ?? null,
       // what chat apps show for the link (phase 17); ogHash: the cover+title of the current preview image
-      og: s && preview(config.APP_ORIGIN, s.token, s.enabled && s.publishedDoc && !s.passwordHash && !(s.expiresAt && +s.expiresAt <= Date.now()) ? { doc: s.publishedDoc, ogVersion: s.ogVersion } : null), ogHash: s?.ogHash ?? null,
+      og: s && preview(config.APP_ORIGIN, s.token, s.enabled && s.publishedDoc && !s.passwordHash && !(s.expiresAt && +s.expiresAt <= Date.now()) ? { doc: s.publishedDoc, ogVersion: s.ogVersion } : null),
+      ogHash: s?.ogHash ?? null, ogUpload: !!app.storage,
     };
   }
   /** Locks the owned book; the share row may not exist yet. */
