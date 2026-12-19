@@ -48,13 +48,14 @@ export function previewRoutes(app: App, state: (userId: string, id: string) => P
   const { db, config } = app, origin = config.APP_ORIGIN;
   const bucket = () => { if (!app.storage) throw httpError(503, 'storage_off', 'Máy chủ chưa được cấu hình kho lưu ảnh.'); return app.storage; };
 
-  /** The share behind a public token, when it may show its book (the same rules as the /api/s gate, minus the owner bypass). */
+  /** The rules of the /api/s gate, minus the owner bypass: enabled, published, no password, not expired, book not deleted. */
+  const open = (token: string) => and(eq(bookShares.token, token), eq(bookShares.enabled, true), isNull(books.deletedAt), isNull(bookShares.passwordHash),
+    sql`${bookShares.publishedDoc} is not null and coalesce(${bookShares.expiresAt} > now(), true)`);
+  /** The share behind a public token, when it may show its book. */
   async function openShare(token: string) {
     if (!TOKEN.test(token)) return null;
-    const [s] = await db.select({ doc: bookShares.publishedDoc, ogKey: bookShares.ogKey, ogVersion: bookShares.ogVersion }).from(bookShares)
-      .innerJoin(books, eq(books.id, bookShares.bookId))
-      .where(and(eq(bookShares.token, token), eq(bookShares.enabled, true), isNull(books.deletedAt), isNull(bookShares.passwordHash),
-        sql`${bookShares.publishedDoc} is not null and coalesce(${bookShares.expiresAt} > now(), true)`));
+    const [s] = await db.select({ doc: bookShares.publishedDoc, ogVersion: bookShares.ogVersion }).from(bookShares)
+      .innerJoin(books, eq(books.id, bookShares.bookId)).where(open(token));
     return s?.doc ? { ...s, doc: s.doc } : null;
   }
 
@@ -67,7 +68,9 @@ export function previewRoutes(app: App, state: (userId: string, id: string) => P
   });
 
   app.get('/og/:file', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } }, schema: { params: z.object({ file: z.string() }) } }, async (req, reply) => {
-    const token = /^(.+)\.jpg$/.exec(req.params.file)?.[1] ?? '', s = await openShare(token);
+    // only og_key: the published doc (up to 2 MB of JSONB) stays in Postgres
+    const token = /^(.+)\.jpg$/.exec(req.params.file)?.[1] ?? '';
+    const [s] = TOKEN.test(token) ? await db.select({ ogKey: bookShares.ogKey }).from(bookShares).innerJoin(books, eq(books.id, bookShares.bookId)).where(open(token)) : [];
     const bytes = s?.ogKey && app.storage ? await app.storage.read(s.ogKey, MAX_OG).catch((e: unknown) => { req.log.error(e); return null; }) : null;
     if (bytes?.length) return reply.type(JPEG).header('Cache-Control', 'public, max-age=86400, s-maxage=86400').send(Buffer.from(bytes));
     reply.header('Cache-Control', 'public, max-age=300, s-maxage=300'); // a lock may come off later

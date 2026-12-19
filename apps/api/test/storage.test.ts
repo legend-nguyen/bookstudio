@@ -7,8 +7,10 @@ const fake: S3Config = { S3_PROVIDER: 'b2', S3_ENDPOINT: 'https://s3.us-west-004
 
 describe('S3 signing', () => {
   const s = s3Storage(fake), at = Date.UTC(2026, 11, 12, 10, 0, 0);
-  it('GET URLs are signed per UTC hour: identical within an hour, valid 2 h', async () => {
-    const a = await s.presignGet('audio/u/x.mp3', at + 60_000), b = await s.presignGet('audio/u/x.mp3', at + 59 * 60_000), c = await s.presignGet('audio/u/x.mp3', at + 61 * 60_000);
+  it('GET URLs are signed per UTC hour: memoized within an hour, re-signed on the next, valid 2 h', async () => {
+    const p1 = s.presignGet('audio/u/x.mp3', at + 60_000), p2 = s.presignGet('audio/u/x.mp3', at + 59 * 60_000);
+    expect(p1).toBe(p2); // same in-hour promise: zero repeat SigV4 work across viewers
+    const [a, b, c] = await Promise.all([p1, p2, s.presignGet('audio/u/x.mp3', at + 61 * 60_000)]);
     expect(a.url).toBe(b.url);
     expect(c.url).not.toBe(a.url);
     const q = new URL(a.url).searchParams;

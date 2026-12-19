@@ -266,24 +266,34 @@ export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql
   }
   setSun();
 
+  const snowBox = new THREE.Box3(new THREE.Vector3(W.x0 - .9, -.6, BZ - 2.7), new THREE.Vector3(W.x1 + .9, 3.5, BZ - .2));
+  const fireBox = new THREE.Box3(new THREE.Vector3(F.x - .6, 0, BZ), new THREE.Vector3(F.x + .6, 1, BZ + D + .2));
+  const backBox = new THREE.Box3(new THREE.Vector3(ROOM.corner.x - 1.1, 0, BZ - .2), new THREE.Vector3(F.x + 1.3, 3.2, BZ + D + .5));
   return {
     floor, setSun, setVariant,
-    update(dt, elapsed, paused, motesOn) {
+    update(dt, elapsed, paused, motesOn, frustum) {
       snow.visible = sparks.visible = motesOn;
       if (paused) return;
       const t = elapsed, fk = .86 + Math.sin(t * 11) * .07 + Math.sin(t * 17.3) * .05 + Math.sin(t * 29.1) * .03;
       fireL.intensity = fireBase * fk; accentL.intensity = accentBase * (.95 + Math.sin(t * 6.3) * .05);
-      for (const f of flames) { f.s.scale.set(f.w * (.9 + Math.sin(t * 7 + f.ph) * .1), f.h * (.75 + Math.sin(t * 9.3 + f.ph) * .18 + Math.sin(t * 15.1 + f.ph * 2) * .1), 1);
-        f.s.position.x = F.x + f.x + Math.sin(t * 4.7 + f.ph) * .015; f.s.material.opacity = .75 + Math.sin(t * 12 + f.ph) * .2; }
       emberMat.opacity = (.35 + .35 * night) * fk;
-      cur?.v.tick(t);
+      if (!frustum || frustum.intersectsBox(fireBox)) {
+        for (const f of flames) { f.s.scale.set(f.w * (.9 + Math.sin(t * 7 + f.ph) * .1), f.h * (.75 + Math.sin(t * 9.3 + f.ph) * .18 + Math.sin(t * 15.1 + f.ph * 2) * .1), 1);
+          f.s.position.x = F.x + f.x + Math.sin(t * 4.7 + f.ph) * .015; f.s.material.opacity = .75 + Math.sin(t * 12 + f.ph) * .2; }
+      }
+      const backVis = !frustum || frustum.intersectsBox(backBox);
+      if (backVis) cur?.v.tick(t);
       if (motesOn) {
-        for (const f of flakes) { f.y -= f.v * dt; if (f.y < -.6) { f.y = 3.4; f.x = rr(W.x0 - .8, W.x1 + .8); } }
-        placeSnow(t);
-        for (let i = 0; i < SPARK; i++) { const b = sparkBase[i]!, k = Math.max(0, Math.sin(t * (1.3 + (i % 7) * .21) + i * 1.9)) ** 3;
-          sparkPos[i * 3] = b.x + Math.sin(t * .4 + i) * .03; sparkPos[i * 3 + 1] = b.y + Math.sin(t * .3 + i * 1.3) * .03; sparkPos[i * 3 + 2] = b.z;
-          sparkCol[i * 3] = gold.r * k; sparkCol[i * 3 + 1] = gold.g * k; sparkCol[i * 3 + 2] = gold.b * k; }
-        sparkGeo.attributes.position!.needsUpdate = sparkGeo.attributes.color!.needsUpdate = true;
+        if (!frustum || frustum.intersectsBox(snowBox)) {
+          for (const f of flakes) { f.y -= f.v * dt; if (f.y < -.6) { f.y = 3.4; f.x = rr(W.x0 - .8, W.x1 + .8); } }
+          placeSnow(t);
+        }
+        if (backVis) {
+          for (let i = 0; i < SPARK; i++) { const b = sparkBase[i]!, k = Math.max(0, Math.sin(t * (1.3 + (i % 7) * .21) + i * 1.9)) ** 3;
+            sparkPos[i * 3] = b.x + Math.sin(t * .4 + i) * .03; sparkPos[i * 3 + 1] = b.y + Math.sin(t * .3 + i * 1.3) * .03; sparkPos[i * 3 + 2] = b.z;
+            sparkCol[i * 3] = gold.r * k; sparkCol[i * 3 + 1] = gold.g * k; sparkCol[i * 3 + 2] = gold.b * k; }
+          sparkGeo.attributes.position!.needsUpdate = sparkGeo.attributes.color!.needsUpdate = true;
+        }
       }
     },
     dispose() {

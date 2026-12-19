@@ -7,11 +7,17 @@ it('parseQuality keeps valid levels and falls back to auto', () => {
 });
 
 it('judgeQuality keeps a step down only when it made frames faster', () => {
-  // 30 fps on a 125 % laptop screen: skips the no-op cap 1.5 straight to 'Mượt' (index 2) and starts a probe; DPR 1 skips to index 3
-  const s = judgeQuality(0, 1 / 30, null, 1.25); expect(s).toEqual({ q: 2, probe: { from: 0, med: 1 / 30 } });
-  expect(judgeQuality(0, 1 / 30, null, 1).q).toBe(3);
-  expect(judgeQuality(2, 1 / 30, s.probe, 1)).toEqual({ q: 0, probe: null, stop: true }); // still 30 fps (Energy Saver cap): back to sharp
-  expect(judgeQuality(2, 1 / 50, s.probe, 1)).toEqual({ q: 2, probe: null }); // faster: keep it
+  // 30 fps on a 3× phone (shadow cap 2048): 'Nét nhất' (2) → 'Cân bằng' (1.5) with a probe, never on to 'Mượt' (1): page text would blur
+  const s = judgeQuality(0, 1 / 30, null, 3, 2048); expect(s).toEqual({ q: 1, probe: { from: 0, med: 1 / 30 } });
+  expect(judgeQuality(1, 1 / 30, null, 3, 2048)).toEqual({ q: 1, probe: null });
+  // 1× / 125 % / 150 % laptops (integrated GPUs, 4096 cap): steps 0 → 1 (4096² → 2048² shadows at full native pixels), then stops so text stays sharp
+  for (const dpr of [1, 1.25, 1.5]) {
+    expect(judgeQuality(0, 1 / 30, null, dpr)).toEqual({ q: 1, probe: { from: 0, med: 1 / 30 } });
+    expect(judgeQuality(1, 1 / 30, null, dpr)).toEqual({ q: 1, probe: null });
+  }
+  expect(judgeQuality(0, 1 / 30, null, 1.5, 2048)).toEqual({ q: 0, probe: null }); // coarse-pointer 1.5× tablet already caps shadows at 2048
+  expect(judgeQuality(1, 1 / 30, s.probe, 3, 2048)).toEqual({ q: 0, probe: null, stop: true }); // still 30 fps (Energy Saver cap): back to sharp
+  expect(judgeQuality(1, 1 / 50, s.probe, 3, 2048)).toEqual({ q: 1, probe: null }); // faster: keep it
   expect(judgeQuality(0, 1 / 60, null, 2)).toEqual({ q: 0, probe: null }); // fast enough: stay
   expect(judgeQuality(3, 1 / 20, null, 2)).toEqual({ q: 3, probe: null }); // already lowest
 });

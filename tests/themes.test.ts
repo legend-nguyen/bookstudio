@@ -4,12 +4,21 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { QUALITY_LEVELS, parseDoc, type Surface } from '@bs/shared';
 import { newPage } from '../apps/web/src/core/templates';
 import { getTheme, loadAllThemes } from '../apps/web/src/themes';
+import { L } from '../apps/web/src/themes/love/palette';
+import { TT } from '../apps/web/src/themes/tet/palette';
+import { WN } from '../apps/web/src/themes/winter/palette';
 import { stubCtx } from './stubCtx';
 
 // mkCanvas needs document.createElement('canvas') in node
 beforeAll(() => vi.stubGlobal('document', { createElement: () => ({ width: 0, height: 0, getContext: () => stubCtx(), toDataURL: () => '' }) }));
 
 const themes = await loadAllThemes(); // all but playroom are lazy chunks
+
+it('eager theme previews (literal hex in themes/info.ts) match the palettes', () => {
+  expect(getTheme('love').preview).toEqual([L.oat, L.terracotta, L.sage, L.oak]);
+  expect(getTheme('winter').preview).toEqual([WN.pine, WN.berry, WN.gold, WN.cream]);
+  expect(getTheme('tet').preview).toEqual([TT.red, TT.gold, TT.mai, TT.leaf]);
+});
 
 describe.each(themes.map(t => [t.key, t] as const))('theme %s', (key, th) => {
   const ownAssets = (pg: Surface) => {
@@ -68,9 +77,14 @@ it('winter variants swap only their own objects (room kept) and dispose what the
   const scene = new THREE.Scene(), env = getTheme('winter').buildEnvironment(scene, {} as THREE.WebGLRenderer, QUALITY_LEVELS[0]), room = [...scene.children];
   const variant = () => scene.children.filter(o => !room.includes(o));
   env.setVariant!(undefined); const xmas = variant(); expect(xmas).toHaveLength(1);
-  let disposed = 0; xmas[0]!.traverse(o => (o as THREE.Mesh).geometry?.addEventListener('dispose', () => disposed++));
+  let disposed = 0, instDisposed = 0;
+  xmas[0]!.traverse(o => {
+    (o as THREE.Mesh).geometry?.addEventListener('dispose', () => disposed++);
+    if (o instanceof THREE.InstancedMesh) o.addEventListener('dispose', () => instDisposed++);
+  });
   env.setVariant!('winter'); env.update(.016, 1, false, true);
-  expect(scene.children.slice(0, room.length)).toEqual(room); expect(variant()).toHaveLength(1); expect(variant()[0]).not.toBe(xmas[0]); expect(disposed).toBeGreaterThan(0);
+  expect(scene.children.slice(0, room.length)).toEqual(room); expect(variant()).toHaveLength(1); expect(variant()[0]).not.toBe(xmas[0]);
+  expect(disposed).toBeGreaterThan(0); expect(instDisposed).toBeGreaterThan(0);
   const w = variant()[0]; env.setVariant!('winter'); expect(variant()[0]).toBe(w); // same key: no rebuild
   env.setVariant!('christmas'); env.update(.016, 2, false, true); expect(variant()).toHaveLength(1);
   env.dispose(); expect(scene.children).toHaveLength(0);
@@ -87,4 +101,36 @@ it('tet variants rebuild only the big tree, the blossom toy follows the variant,
   const petals = room.find(o => o instanceof THREE.InstancedMesh)!, m = () => Array.from(petals.instanceMatrix.array);
   env.update(.016, 1, false, true); const a = m(); env.update(.016, 2, true, true); expect(m()).toEqual(a); env.update(.016, 2, false, true); expect(m()).not.toEqual(a);
   env.dispose(); expect(scene.children).toHaveLength(0);
+});
+
+it('off-screen room backdrops skip CPU vertex/instance updates when the camera frames an open book', () => {
+  const cam = new THREE.PerspectiveCamera(35, 16 / 9, .05, 60);
+  cam.up.set(0, 0, -1);
+  const frustumAt = (pos: [number, number, number], look: [number, number, number]) => {
+    cam.position.set(...pos); cam.lookAt(...look); cam.updateProjectionMatrix(); cam.updateMatrixWorld();
+    return new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+  };
+  const openBook = frustumAt([0, 3.4, 1.26], [0, .04, .02]), overview = frustumAt([.45, 6.0, 3.6], [.25, 0, -.45]);
+
+  // sea: 1281-vertex water plane sits at z ≤ -2.4, outside the open-book view
+  const seaScene = new THREE.Scene(), sea = getTheme('sea').buildEnvironment(seaScene, {} as THREE.WebGLRenderer, QUALITY_LEVELS[0]);
+  const water = seaScene.children.find(o => o instanceof THREE.Mesh && o.renderOrder === 1 && (o.geometry.attributes.position?.count ?? 0) > 1000) as THREE.Mesh;
+  const wSnap = () => Array.from((water.geometry.attributes.position as THREE.BufferAttribute).array);
+  const w0 = wSnap();
+  sea.update(.016, 1.5, false, false, openBook);
+  expect(wSnap()).toEqual(w0);
+  sea.update(.016, 1.5, false, false, overview);
+  expect(wSnap()).not.toEqual(w0);
+  sea.dispose();
+
+  // love: 494-vertex curtains sit at x ≈ -3.87, outside the open-book view
+  const loveScene = new THREE.Scene(), love = getTheme('love').buildEnvironment(loveScene, {} as THREE.WebGLRenderer, QUALITY_LEVELS[0]);
+  const curtains = loveScene.children.find(o => o instanceof THREE.Mesh && (o.material as THREE.Material).transparent && (o.geometry.attributes.position?.count ?? 0) > 400) as THREE.Mesh;
+  const cSnap = () => Array.from((curtains.geometry.attributes.position as THREE.BufferAttribute).array);
+  const c0 = cSnap();
+  love.update(.016, 2.1, false, true, openBook);
+  expect(cSnap()).toEqual(c0);
+  love.update(.016, 2.1, false, true, overview);
+  expect(cSnap()).not.toEqual(c0);
+  love.dispose();
 });

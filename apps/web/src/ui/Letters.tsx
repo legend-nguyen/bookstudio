@@ -2,17 +2,17 @@
 // itself (Viết thư · Sổ lưu bút · Thư của tôi). In the editor / owner view / guest book it is a preview with sample data.
 // Phase 20b: a letter may carry a voice wish (🎤 in "Viết thư", <VoiceWish> wherever letters are listed).
 import { CHAT_PLACEHOLDER, PX, PY, VOICE_WISH, type TrackRef } from '@bs/shared';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { mkCanvas } from '../core/canvas';
 import { fmtMs, FONTS } from '../core/render';
 import { ApiError, api } from '../store/api';
 import { cloudAudio } from '../store/audioLibrary';
-import type { CloudDocStore } from '../store/CloudDocStore';
 import { SharedDocStore } from '../store/SharedDocStore';
 import type { MailboxStyle, Theme } from '../themes/types';
 import { ask } from './ask';
 import { signIn, useAccount } from './auth';
 import { useEngine, useSiteDoc } from './engineContext';
+import { ago, ENVELOPE } from './mailBits';
 
 export type Visibility = 'private' | 'pending' | 'public';
 export const MAX_LETTER = 500;
@@ -48,15 +48,6 @@ const DECO: Partial<Record<MailboxStyle['decoration'], ReactNode>> = {
 };
 const Deco = ({ k }: { k: MailboxStyle['decoration'] }): ReactNode => k === 'washi' ? <span className="mb-deco washi" aria-hidden /> : k === 'holly' ? <><Deco k="stamp" /><span className="mb-deco holly" aria-hidden>{DECO.holly}</span></>
   : DECO[k] ? <span className={'mb-deco ' + k} aria-hidden>{DECO[k]}</span> : null;
-
-const rtf = new Intl.RelativeTimeFormat('vi', { numeric: 'auto' });
-const UNITS = [['year', 31536e3], ['month', 2592e3], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]] as const;
-/** "2 giờ trước". */
-export function ago(iso: string, now = Date.now()) {
-  const s = (new Date(iso).getTime() - now) / 1000;
-  for (const [u, n] of UNITS) if (Math.abs(s) >= n) return rtf.format(Math.round(s / n), u);
-  return 'vừa xong';
-}
 
 export const Avatar = ({ name, url }: { name: string | null; url: string | null }) =>
   <span className="mb-av" aria-hidden>{url ? <img src={url} alt="" referrerPolicy="no-referrer" /> : (name || '?').slice(0, 1).toUpperCase()}</span>;
@@ -113,19 +104,6 @@ export function VoiceWish({ src, voice }: { src: string; voice: WishVoice }) {
   );
 }
 
-export const ENVELOPE = <svg viewBox="0 0 24 24" aria-hidden><rect x="3" y="5.5" width="18" height="13" rx="2" fill="currentColor" /><path d="M4 7l8 6 8-6" fill="none" stroke="var(--chat-bg,#fff)" strokeWidth="1.7" strokeLinejoin="round" /></svg>;
-
-/** Envelope with the owner's unread badge: the FAB launcher in view mode and an editor top-bar button. */
-export function MailboxButton({ store, className }: { store: CloudDocStore; className: string }) {
-  const sub = useCallback((f: () => void) => store.onLetters(f), [store]);
-  const n = useSyncExternalStore(sub, () => store.letters)?.unread ?? 0;
-  return (
-    <button type="button" className={className} title="Hộp thư" aria-label={n ? `Hộp thư · ${n} thư chưa đọc` : 'Hộp thư'} onClick={() => useAccount.setState({ panel: 'mailbox' })}>
-      {ENVELOPE}{n > 0 && <span className="mb-badge" aria-hidden>{n > 99 ? '99+' : n}</span>}
-    </button>
-  );
-}
-
 /* ---------- cursor pages + infinite scroll ---------- */
 interface Paged<T> { items: T[]; nextCursor: string | null }
 /** Pages of `url` (null = nothing to load); <Sentinel/> at the list end loads the next one when it scrolls into view. */
@@ -156,17 +134,6 @@ function Sentinel({ onSeen }: { onSeen: () => void }) {
     io.observe(ref.current!); return () => io.disconnect();
   }, []);
   return <div ref={ref} className="mb-more" aria-hidden>…</div>;
-}
-
-/** Tab key stays inside `el`; Esc calls onClose. For a modal's onKeyDown. */
-export function trapKeys(e: KeyboardEvent<HTMLElement>, onClose: () => void) {
-  if (e.key === 'Escape') { e.stopPropagation(); onClose(); return; }
-  if (e.key !== 'Tab') return;
-  const f = [...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),[href],input:not(:disabled),textarea,select,[tabindex="0"]')].filter(x => x.offsetParent !== null);
-  const first = f[0], last = f[f.length - 1];
-  if (!first || !last) return;
-  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 }
 
 /* ---------- visitor panel ---------- */

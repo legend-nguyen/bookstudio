@@ -34,9 +34,11 @@ export const storableVideos = async (db: Db | Tx, owner: string | SQL, doc: Doc,
 export type VideoUrls = Record<string, { url: string; expiresAt: Date }>;
 /** Signed GET URLs (same hour-bucket signing as images) of `owner`'s ready clips among `ids`; `confirmed` for share links. */
 export async function videoUrls(db: Db | Tx, storage: BucketStorage | null, owner: string, ids: string[], confirmed = false): Promise<VideoUrls> {
-  const out: VideoUrls = {}, ok = storage ? await readyVideos(db, owner, ids, confirmed) : new Set<string>();
-  if (!ok.size) return out;
-  for (const r of await db.select({ id: videoClips.id, key: videoClips.storageKey }).from(videoClips).where(inArray(videoClips.id, [...ok]))) out[r.id] = await storage!.presignGet(r.key);
+  const out: VideoUrls = {}, valid = storage ? ids.filter(i => UUID.test(i)) : [];
+  if (!valid.length) return out;
+  const rows = await db.select({ id: videoClips.id, key: videoClips.storageKey }).from(videoClips)
+    .where(and(eq(videoClips.ownerId, owner), inArray(videoClips.id, valid), eq(videoClips.status, 'ready'), confirmed ? isNotNull(videoClips.rightsConfirmedAt) : undefined));
+  await Promise.all(rows.map(async r => { out[r.id] = await storage!.presignGet(r.key); }));
   return out;
 }
 

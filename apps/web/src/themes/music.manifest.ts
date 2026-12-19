@@ -10,7 +10,7 @@ export const MUSIC_MANIFEST: Record<string, ThemeTrack[]> = {
       "durationMs": 52944,
       "src": "/music/playroom/playroom.0452eb68.m4a",
       "license": "Pixabay Content License",
-      "sourceUrl": "https://pixabay.com/vi/music/giai-%C4%91i%E1%BB%87u-tr%E1%BA%BB-em-vui-v%E1%BA%BB-whimsical-music-595717/",
+      "sourceUrl": "https://pixabay.com/vi/music/giai-%C4%91i%E1%BB%87u-tr%E1%BA%BB-em-vui-v%E1%BA%BB-whimsical-music-595717/np",
       "gainDb": 0
     },
     {
@@ -69,6 +69,30 @@ export const MUSIC_MANIFEST: Record<string, ThemeTrack[]> = {
       "src": "/music/love/love.c54cb9cf.m4a",
       "license": "Pixabay Content License",
       "sourceUrl": "https://pixabay.com/vi/music/nh%E1%BB%8Bp-%C4%91%E1%BA%ADp-rose-227246/",
+      "gainDb": 0
+    }
+  ],
+  "winter": [
+    {
+      "id": "winter",
+      "title": "We Wish You A Merry Christmas",
+      "artist": "NastelBom",
+      "durationMs": 94433,
+      "src": "/music/winter/winter.6e8e1c0f.m4a",
+      "license": "Pixabay Content License",
+      "sourceUrl": "https://pixabay.com/vi/music/gi%C3%A1ng-sinh-we-wish-you-a-merry-christmas-643250/",
+      "gainDb": 0
+    }
+  ],
+  "tet": [
+    {
+      "id": "tet",
+      "title": "Tet dong day instrumental music dance",
+      "artist": "u_v59eytblko",
+      "durationMs": 219638,
+      "src": "/music/tet/tet.05b12a6c.m4a",
+      "license": "Pixabay Content License",
+      "sourceUrl": "https://pixabay.com/vi/music/trung-qu%E1%BB%91c-002-n%E1%BB%81n-t%E1%BA%BFt-%C4%91%C3%B4ng-%C4%91%E1%BA%A7y-463923/",
       "gainDb": 0
     }
   ]

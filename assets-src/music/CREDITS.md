@@ -1,7 +1,7 @@
 # Nguồn nhạc
 
 `npm run music:build` chỉ dựng nhạc khi **mọi** file trong `assets-src/music/<chủ đề>/` có một dòng ở bảng dưới
-(cột `file` = `<chủ đề>/<tên file>`, chủ đề: playroom, sea, nature, wedding, love). Nguồn phải là link http(s).
+(cột `file` = `<chủ đề>/<tên file>`, chủ đề: playroom, sea, nature, wedding, love, winter, tet). Nguồn phải là link http(s).
 Chỉ dòng trong bảng được đọc; không dùng ký tự `|` trong ô.
 
 | file | title | artist | license | source |
@@ -13,3 +13,7 @@ Chỉ dòng trong bảng được đọc; không dùng ký tự `|` trong ô.
 | love/love.mp3 | Rose | kawaiiwork | Pixabay Content License | https://pixabay.com/vi/music/nh%E1%BB%8Bp-%C4%91%E1%BA%ADp-rose-227246/ |
 
 | playroom/playroom2.mp3 | Happy Rock | Top-Flow | Pixabay Content License | https://pixabay.com/vi/music/t%C3%ADnh-t%C3%ACnh-happy-rock-165132/ |
+
+| winter/winter.mp3 | We Wish You A Merry Christmas | NastelBom | Pixabay Content License | https://pixabay.com/vi/music/gi%C3%A1ng-sinh-we-wish-you-a-merry-christmas-643250/ |
+
+| tet/tet.mp3 | Tet dong day instrumental music dance | u_v59eytblko | Pixabay Content License | https://pixabay.com/vi/music/trung-qu%E1%BB%91c-002-n%E1%BB%81n-t%E1%BA%BFt-%C4%91%C3%B4ng-%C4%91%E1%BA%A7y-463923/ |

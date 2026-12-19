@@ -26,4 +26,4 @@ const winterbells = () => genTrack({ reverb: .6, step: 60 / 66 / 2,
     if (s === 7 && r() < .3 && v.take(t, 2)) bell(ctx, out, t + .12, mtof(pick(r, SCALE) + 12), 2, .022); // a high sparkle now and then
   } });
 
-export const music = themeMusic('winter', { winterbells }, MUSIC_MANIFEST.winter, 'thick'); // no CC0 winter files yet: gen only
+export const music = themeMusic('winter', { winterbells }, MUSIC_MANIFEST.winter, 'thick');

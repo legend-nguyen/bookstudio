@@ -17,7 +17,7 @@ import { Toolbox } from './Toolbox';
 import { VoiceRecorderHost } from './VoiceRecorder';
 
 const SAVE_TEXT = { idle: 'Đã lưu', saving: 'Đang lưu…', saved: 'Đã lưu ✓', error: 'Lỗi lưu – thử lại', offline: 'Ngoại tuyến – sẽ lưu khi có mạng' } as const;
-const TABS: [Tab, string][] = [['page', '📖 Trang sách'], ['scene', '🧸 Cảnh 3D'], ['site', '🌐 Website & chủ đề'], ['sound', '🎵 Âm thanh']];
+const TABS: [Tab, string, string][] = [['page', '📖', 'Trang sách'], ['scene', '🧸', 'Cảnh 3D'], ['site', '🌐', 'Website & chủ đề'], ['sound', '🎵', 'Âm thanh']];
 
 export default function EditorShell() {
   const engine = useEngine(), [ctl] = useState(() => new EditorController(engine));
@@ -57,7 +57,8 @@ function TopBar() {
   return (
     <div className="ebar" id="ebar">
       <div className="ebar-l"><LogoMark /><b>Xưởng sách</b></div>
-      <nav className="tabs" id="tabs">{TABS.map(([t, l]) => <button key={t} data-tab={t} className={t === tab ? 'on' : ''} onClick={() => ctl.setTab(t)}>{l}</button>)}</nav>
+      <nav className="tabs" id="tabs">{TABS.map(([t, ic, l]) => <button key={t} data-tab={t} className={t === tab ? 'on' : ''} title={l} aria-label={l} onClick={() => ctl.setTab(t)}>{ic}<span className="tl"> {l}</span></button>)}
+        <button data-tab="templates" title="Mẫu sách — bắt đầu từ mẫu của chủ đề này" aria-label="Mẫu sách" onClick={() => useAccount.setState({ panel: 'templates' })}>📚<span className="tl"> Mẫu sách</span></button></nav>
       <div className="ebar-r">
         <button className="ib" id="undoBtn" title="Hoàn tác (Ctrl+Z)" aria-label="Hoàn tác" disabled={!history.canUndo} onClick={() => ctl.undo()}>↶</button>
         <button className="ib" id="redoBtn" title="Làm lại (Ctrl+Y)" aria-label="Làm lại" disabled={!history.canRedo} onClick={() => ctl.redo()}>↷</button>
@@ -65,7 +66,6 @@ function TopBar() {
           onClick={() => { ctl.togglePlayAll(); bump(); }}>▶</button>
         <span className="save" id="saveState" role={save === 'error' ? 'button' : undefined} tabIndex={save === 'error' ? 0 : undefined}
           onClick={save === 'error' ? () => engine.saveSoon() : undefined}>{SAVE_TEXT[save]}</span>
-        <button className="ib" title="Bắt đầu từ mẫu…" aria-label="Bắt đầu từ mẫu…" onClick={() => useAccount.setState({ panel: 'templates' })}>📚</button>
         <AccountMenu />
         <button className="done" id="doneBtn" onClick={() => ctl.exit()}>Xem thử<span className="ic" aria-hidden>↗</span></button>
       </div>

@@ -1,8 +1,8 @@
 // The link preview picture (og:image, 1200×630 JPEG) drawn in the owner's browser from the book cover, then uploaded to the bucket.
 import { COVER_H, PX, type Doc } from '@bs/shared';
-import { FONTS, fontsReady, imagesSettled, renderPage, wrapLines } from '../core/render';
+import { FONTS, fontsReady, imagesSettled, loadFonts, renderPage, wrapLines } from '../core/render';
 import { filtersSettled } from '../core/images/photo';
-import { getTheme } from '../themes';
+import { loadTheme } from '../themes';
 import { api } from '../store/api';
 import { putFile } from '../store/audioLibrary';
 
@@ -18,9 +18,9 @@ export async function coverHash(doc: Doc) {
 const toBlob = (cv: HTMLCanvasElement, q: number) => new Promise<Blob>((res, rej) => cv.toBlob(b => (b ? res(b) : rej(new Error('Không tạo được ảnh xem trước'))), 'image/jpeg', q));
 
 export async function ogImage(doc: Doc, assetUrl: AssetUrl): Promise<Blob> {
-  const theme = getTheme(doc.theme), p = theme.palette, mk = (w: number, h: number) => Object.assign(document.createElement('canvas'), { width: w, height: h });
+  const theme = await loadTheme(doc.theme), p = theme.palette, mk = (w: number, h: number) => Object.assign(document.createElement('canvas'), { width: w, height: h });
   const cover = mk(PX, COVER_H), cc = cover.getContext('2d')!, ctx = { theme, doc, assetUrl };
-  await Promise.all([fontsReady(), document.fonts.load(`800 60px ${FONTS.display}`, 'Aă')]).catch(() => undefined);
+  await Promise.all([fontsReady(), loadFonts(doc.cover, theme), document.fonts.load(`800 60px ${FONTS.display}`, 'Aă')]).catch(() => undefined);
   renderPage(cc, doc.cover, ctx); // first pass requests the images (crossOrigin, same cache as the book)
   await Promise.race([imagesSettled(), new Promise(r => setTimeout(r, 8000))]);
   renderPage(cc, doc.cover, ctx); // second pass requests the filtered photos (crop + filter as on the page)

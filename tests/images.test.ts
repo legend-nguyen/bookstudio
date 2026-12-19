@@ -9,7 +9,7 @@ import { fitSize, fmtBytes, HEIC_MSG, sniffImage } from '../apps/web/src/core/im
 import { AssetUrls } from '../apps/web/src/store/assetUrls';
 import { IndexedDbDocStore, tx } from '../apps/web/src/store/IndexedDbDocStore';
 import { CloudDocStore } from '../apps/web/src/store/CloudDocStore';
-import { getImage } from '../apps/web/src/core/render';
+import { getImage, imagesSettled } from '../apps/web/src/core/render';
 
 // normalize in node: any readable "image" becomes a fake WebP; SVG is refused like the real pipeline does
 vi.mock('../apps/web/src/core/images/normalize', async orig => {
@@ -64,12 +64,14 @@ describe('AssetUrls', () => {
   });
 });
 
-it('render: crossOrigin images, thumb and full cached apart, the thumb stands in while full loads', () => {
-  const made: { src: string; crossOrigin: string; complete: boolean; naturalWidth: number }[] = [];
-  vi.stubGlobal('Image', class { src = ''; crossOrigin = ''; complete = false; naturalWidth = 0; onload = () => {}; onerror = () => {}; constructor() { made.push(this); } });
+it('render: crossOrigin images, thumb and full cached apart, the thumb stands in once decoded while full loads', async () => {
+  const made: { src: string; crossOrigin: string; naturalWidth: number; onload: () => void }[] = [];
+  vi.stubGlobal('Image', class { src = ''; crossOrigin = ''; naturalWidth = 0; onload = () => {}; onerror = () => {}; decode = async () => {}; constructor() { made.push(this); } });
   const url = (r: string, z?: string) => `${r}#${z}`;
   expect(getImage('asset:r1', url, 'thumb')).toBeNull();
-  made[0]!.complete = true; made[0]!.naturalWidth = 320;
+  made[0]!.naturalWidth = 320; made[0]!.onload();
+  expect(getImage('asset:r1', url, 'thumb')).toBeNull(); // loaded, not yet decoded
+  await imagesSettled();
   expect(getImage('asset:r1', url, 'full')).toBe(made[0]); // full still loading
   expect(made.map(m => [m.src, m.crossOrigin])).toEqual([['asset:r1#thumb', 'anonymous'], ['asset:r1#full', 'anonymous']]);
   restub();
@@ -141,6 +143,25 @@ it('cloud import: data URLs go through normalize + the upload flow; SVGs become 
     expect(JSON.stringify(doc)).not.toContain('data:');
     expect(posted).toHaveLength(1); expect(posted[0]).toMatchObject({ width: 10, height: 5, bytes: 13 });
     expect(s.assetUrl('asset:' + ID, 'thumb')).toBe('T'); expect(s.assetUrl('asset:zz', 'thumb')).toBe('/api/assets/zz?size=thumb');
+    s.close();
+  } finally { restub(); }
+});
+
+it('cloud load from the cache: one GET of the book serves the first paint\'s image URLs and the sync after attach', async () => {
+  const ID = '22222222-2222-4222-8222-222222222222', calls: string[] = [];
+  vi.stubGlobal('addEventListener', () => {}); vi.stubGlobal('removeEventListener', () => {});
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    calls.push(`${init.method ?? 'GET'} ${url}`);
+    return Response.json({ version: 1, doc: withIcon('asset:' + ID), assetUrls: { [ID]: { full: 'F', thumb: 'T', expiresAt: new Date(Date.now() + 3.6e6).toISOString() } } });
+  });
+  try {
+    await tx('readwrite', st => st.put({ doc: withIcon('asset:' + ID), base: 1, dirty: false }, 'user:u:book:b'));
+    const s = new CloudDocStore('u', 'b', async () => 'local');
+    expect((await s.load()).chat.iconImage).toBe('asset:' + ID);
+    expect(s.assetUrl('asset:' + ID, 'thumb')).toBe('T'); // signed before the first paint
+    s.attach({ setSaveStatus: () => {}, applyDoc: () => {} } as never);
+    await new Promise(r => setTimeout(r, 0));
+    expect(calls).toEqual(['GET /api/books/b']);
     s.close();
   } finally { restub(); }
 });

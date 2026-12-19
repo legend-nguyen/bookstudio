@@ -69,12 +69,13 @@ export class CloudDocStore implements DocStore {
     const c = await tx<Cached | undefined>('readonly', s => s.get(this.key)).catch(() => undefined);
     if (c) {
       const doc = parseDoc(c.doc); this.base = c.base; this.track(doc);
+      // the one GET of the book starts now; attach() reuses it (server copy, counts, signed image URLs)
+      const first = this.fetchBook();
       // edits from an earlier offline session; refresh too so the owner's like count arrives (it never adopts while dirty)
-      if (c.dirty) { this.latest = doc; this.seq++; this.afterAttach = () => { void this.refresh(); return this.flush(); }; }
-      else this.afterAttach = this.refresh;
-      // one URL call before the first paint (bounded: a cold server must not hold the cached copy back); the rest use the 302 route
-      const ids = this.listAssets().map(r => r.slice(6));
-      if (ids.length && navigator.onLine) await Promise.race([fetchUrls(ids).then(m => this.urls.set(m), () => undefined), new Promise(r => setTimeout(r, 1500))]);
+      if (c.dirty) { this.latest = doc; this.seq++; this.afterAttach = () => { void this.refresh(first); return this.flush(); }; }
+      else this.afterAttach = () => this.refresh(first);
+      // its image URLs before the first paint (bounded: a cold server must not hold the cached copy back); the rest use the 302 route
+      if (this.refs.size) await Promise.race([first.then(r => this.urls.set(r?.assetUrls)), new Promise(r => setTimeout(r, 1500))]);
       return doc;
     }
     const r = await api<Remote>(`/api/books/${this.bookId}`), doc = parseDoc(r.doc);
@@ -88,8 +89,9 @@ export class CloudDocStore implements DocStore {
   close() { this.closed = true; this.urls.close(); clearTimeout(this.retry); removeEventListener('online', this.flush); removeEventListener('visibilitychange', this.onVisible); }
 
   /** Server copy + counts (load, tab visible again, mailbox opened). */
-  refresh = async () => {
-    const r = await api<Remote>(`/api/books/${this.bookId}`).catch(() => null); // offline: keep showing the cache
+  private fetchBook = () => api<Remote>(`/api/books/${this.bookId}`).catch(() => null); // offline: keep showing the cache
+  refresh = async (p = this.fetchBook()) => {
+    const r = await p;
     if (r) { this.got(r); await loadTheme(r.doc.theme).catch(() => undefined); } // adopt applies it synchronously
     if (r && r.version > this.base && !this.dirty) this.adopt(r.doc, r.version);
   };
@@ -182,16 +184,16 @@ export class CloudDocStore implements DocStore {
 /* ---------- account-level IndexedDB chores (this module owns the per-user keys) ---------- */
 /** Removes every `user:<id>:*` entry (logout, account deletion). */
 export const wipeUserCache = (userId: string) => tx('readwrite', s => s.delete(IDBKeyRange.bound(`user:${userId}:`, `user:${userId};`, false, true)));
-/** The guest book of this device ready for POST /api/import: its images already uploaded (guest thumbs reused), so the
- *  doc holds only `asset:<uuid>` refs the server keeps; images normalize could not read (old SVGs) become empty frames,
- *  as in importDoc (the server would refuse them and fail the whole import). Null = none. */
-export async function guestForImport(): Promise<Doc | null> {
+/** The guest books of this device ready for POST /api/import (the open one first, then the other themes' drafts): their
+ *  images already uploaded (guest thumbs reused), so the docs hold only `asset:<uuid>` refs the server keeps; images
+ *  normalize could not read (old SVGs) become empty frames, as in importDoc (the server would refuse them and fail the whole import). */
+export async function guestForImport(): Promise<Doc[]> {
   const g = new IndexedDbDocStore(), doc = await g.load().catch(() => null);
-  if (!doc) return null;
-  const ids = new Map<string, string>();
-  mapStrings(doc, s => (ASSET_REF.test(s) && ids.set(s, ''), s)); // only what the book shows; "Ảnh của bạn" stays on the device
+  if (!doc) return [];
+  const docs = [doc, ...await g.drafts(doc.theme).catch(() => [])], ids = new Map<string, string>();
+  for (const d of docs) mapStrings(d, s => (ASSET_REF.test(s) && ids.set(s, ''), s)); // only what the books show; "Ảnh của bạn" stays on the device
   try { for (const ref of ids.keys()) { const img = g.image(ref); ids.set(ref, img ? 'asset:' + (await uploadImage(img)).id : ref); } }
   finally { g.close(); }
-  return { ...parseDoc(mapStrings(doc, s => ids.get(s) || s)), assets: {} };
+  return docs.map(d => ({ ...parseDoc(mapStrings(d, s => ids.get(s) || s)), assets: {} }));
 }
 export const clearGuest = () => new IndexedDbDocStore().clear();

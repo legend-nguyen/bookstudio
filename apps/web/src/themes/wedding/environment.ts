@@ -148,7 +148,7 @@ export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql
   add(truss);
   const [gc, gx] = mkCanvas(4, 256), gg = gx.createLinearGradient(0, 0, 0, 256); // beam: bright at the lamp (top of canvas = cone apex)
   gg.addColorStop(0, '#ffffff'); gg.addColorStop(.6, '#5a5048'); gg.addColorStop(1, '#000000'); gx.fillStyle = gg; gx.fillRect(0, 0, 4, 256);
-  const coneMat = new THREE.MeshBasicMaterial({ map: tex(gc), color: '#FFE8D0', transparent: true, opacity: .2, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+  const coneMat = new THREE.MeshBasicMaterial({ map: tex(gc), color: '#FFE8D0', transparent: true, opacity: .2, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, fog: false }); // additive is order-free: one pass instead of back + front
   const coneGeo = new THREE.ConeGeometry(.28, 1, 20, 1, true).translate(0, -.5, 0).rotateX(-Math.PI / 2); // apex at origin, opening along +z
   const cones = HEADS.map((x, i) => { const m = new THREE.Mesh(coneGeo, coneMat); m.position.set(x, TH + TY - .4, TZ); add(m); return { m, x, ph: i * 1.7 }; });
   const tgt = new THREE.Vector3();
@@ -184,33 +184,44 @@ export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql
   for (let i = 0; i < SPN; i++) sp.push(rr(-2.4, 2.4), rr(.2, 1.2), rr(CZ - .1, CZ + .15));
   const sparkles = points(sp, spc, .09, true), spcol = sparkles.geometry.attributes.color as THREE.BufferAttribute; add(sparkles);
 
-  const pose = (t: number) => {
-    strands.forEach((st, i) => {
-      const sw = Math.sin(t * 1.1 + st.ph) * .025;
-      spos.set([st.x, TOP, CZ, st.x + sw, TOP - st.L, CZ + sw * .5], i * 6);
-      for (let b = 0; b < BEADS; b++) { const f = (b + 1) / BEADS; bpos.setXYZ(i * BEADS + b, st.x + sw * f * f, TOP - st.L * f, CZ + sw * .5 * f * f); }
-    });
-    sgeo.attributes.position!.needsUpdate = true; bpos.needsUpdate = true;
-    for (let i = 0; i < fl.length / 3; i++) { const f = .75 + .25 * Math.sin(t * 9 + i * 2.1) * Math.sin(t * 5.3 + i); fcol.setXYZ(i, f, f * .82, f * .5); hcol.setXYZ(i, f * .3, f * .19, f * .07); }
-    fcol.needsUpdate = hcol.needsUpdate = true;
-    cones.forEach(c => { tgt.set(c.x * .8 + Math.sin(t * .3 + c.ph) * 1.1, 0, -1.6 + Math.sin(t * .23 + c.ph * 1.3) * .6); c.m.lookAt(tgt); c.m.scale.set(1, 1, c.m.position.distanceTo(tgt)); });
-    pd.forEach((q, i) => {
-      const y = 3 - ((q.y0 + t * q.v) % 3.2);
-      dummy.position.set(q.x + Math.sin(t * q.sw + q.ph) * .3, y, q.z + Math.cos(t * q.sw * .7 + q.ph) * .2); dummy.rotation.set(t * q.sw * 2 + q.ph, t * q.sw + i, t * .7 + q.ph); dummy.scale.setScalar(1); dummy.updateMatrix(); petals.setMatrixAt(i, dummy.matrix);
-    });
-    petals.instanceMatrix.needsUpdate = true;
-    for (let i = 0; i < SPN; i++) { const f = Math.max(0, Math.sin(t * 2.3 + i * 1.37)) ** 6; spcol.setXYZ(i, f, f * .95, f * .85); }
-    spcol.needsUpdate = true;
+  const backBox = new THREE.Box3(new THREE.Vector3(-TX - .5, TY, -3.9), new THREE.Vector3(TX + .5, TH + .3, -1.0));
+  const aisleBox = new THREE.Box3(new THREE.Vector3(-1.5, TY, 2.0), new THREE.Vector3(1.5, 1.3, 9.0));
+  const pose = (t: number, motesOn = true, frustum?: THREE.Frustum) => {
+    const backVis = !frustum || frustum.intersectsBox(backBox);
+    if (backVis) {
+      strands.forEach((st, i) => {
+        const sw = Math.sin(t * 1.1 + st.ph) * .025;
+        spos.set([st.x, TOP, CZ, st.x + sw, TOP - st.L, CZ + sw * .5], i * 6);
+        for (let b = 0; b < BEADS; b++) { const f = (b + 1) / BEADS; bpos.setXYZ(i * BEADS + b, st.x + sw * f * f, TOP - st.L * f, CZ + sw * .5 * f * f); }
+      });
+      sgeo.attributes.position!.needsUpdate = true; bpos.needsUpdate = true;
+      cones.forEach(c => { tgt.set(c.x * .8 + Math.sin(t * .3 + c.ph) * 1.1, 0, -1.6 + Math.sin(t * .23 + c.ph * 1.3) * .6); c.m.lookAt(tgt); c.m.scale.set(1, 1, c.m.position.distanceTo(tgt)); });
+    }
+    if (!frustum || frustum.intersectsBox(aisleBox)) {
+      for (let i = 0; i < fl.length / 3; i++) { const f = .75 + .25 * Math.sin(t * 9 + i * 2.1) * Math.sin(t * 5.3 + i); fcol.setXYZ(i, f, f * .82, f * .5); hcol.setXYZ(i, f * .3, f * .19, f * .07); }
+      fcol.needsUpdate = hcol.needsUpdate = true;
+    }
+    if (motesOn) {
+      pd.forEach((q, i) => {
+        const y = 3 - ((q.y0 + t * q.v) % 3.2);
+        dummy.position.set(q.x + Math.sin(t * q.sw + q.ph) * .3, y, q.z + Math.cos(t * q.sw * .7 + q.ph) * .2); dummy.rotation.set(t * q.sw * 2 + q.ph, t * q.sw + i, t * .7 + q.ph); dummy.scale.setScalar(1); dummy.updateMatrix(); petals.setMatrixAt(i, dummy.matrix);
+      });
+      petals.instanceMatrix.needsUpdate = true;
+      if (backVis) {
+        for (let i = 0; i < SPN; i++) { const f = Math.max(0, Math.sin(t * 2.3 + i * 1.37)) ** 6; spcol.setXYZ(i, f, f * .95, f * .85); }
+        spcol.needsUpdate = true;
+      }
+    }
   };
   pose(0);
   return {
     floor, setSun,
-    update(_dt, elapsed, paused, motesOn) {
+    update(_dt, elapsed, paused, motesOn, frustum) {
       petals.visible = sparkles.visible = motesOn;
-      if (!paused) pose(elapsed);
+      if (!paused) pose(elapsed, motesOn, frustum);
     },
     dispose() {
-      added.forEach(o => { scene.remove(o); disposeTree(o); if (o instanceof THREE.InstancedMesh) o.dispose(); });
+      added.forEach(o => { scene.remove(o); disposeTree(o); });
       sky.dispose(); scene.background = null; scene.fog = null;
     },
   };

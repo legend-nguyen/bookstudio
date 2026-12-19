@@ -1,4 +1,4 @@
-import { ASSET_REF, DATA_URL, DocSchema, letterRefs, mapStrings, videoIds, withoutLetters, type Doc } from '@bs/shared';
+import { ASSET_REF, DATA_URL, DocSchema, keepVideos, letterRefs, mapStrings, videoIds, withoutLetters, type Doc } from '@bs/shared';
 import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
@@ -10,7 +10,7 @@ import { assets, bookMessages, bookRevisions, books, bookShares, bookStats } fro
 import { httpError } from './errors';
 import { deleteUnder } from './storage';
 import { publish } from './shares';
-import { storableVideos, videoUrls } from './videos';
+import { readyVideos, videoUrls } from './videos';
 
 const MAX_DOC = 2 * 1024 * 1024, KEEP_REVISIONS = 50;
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -33,15 +33,18 @@ async function storableDoc(db: Db, ownerId: string, raw: unknown, bookId?: strin
   const refs = new Set<string>(); let inline = false;
   mapStrings(doc, s => { if (DATA_URL.test(s)) inline = true; else if (ASSET_REF.test(s)) refs.add(s.slice(6)); return s; });
   if (inline) throw httpError(400, 'data_url', 'Ảnh nhúng (data: URL) không được lưu trong sách.');
-  const ids = [...refs];
-  const valid = ids.filter(i => UUID.test(i));
-  const known = new Set(valid.length ? (await db.select({ id: assets.id }).from(assets).where(and(eq(assets.ownerId, ownerId), inArray(assets.id, valid)))).map(r => r.id) : []);
+  const ids = [...refs], valid = ids.filter(i => UUID.test(i));
+  const [knownRows, tracks, videos] = await Promise.all([
+    valid.length ? db.select({ id: assets.id }).from(assets).where(and(eq(assets.ownerId, ownerId), inArray(assets.id, valid))) : [],
+    readyTracks(db, ownerId, audioIds(doc), false, bookId), // with bookId: also visitors' voice wishes to it
+    readyVideos(db, ownerId, videoIds(doc)),
+  ]);
+  const known = new Set(knownRows.map(r => r.id));
   // an image gc'd from "Ảnh của bạn" (or another account's) must not make every later save of this book fail: its bytes are gone anyway
   if (known.size !== ids.length) doc = mapStrings(doc, s => (ASSET_REF.test(s) && !known.has(s.slice(6)) ? '' : s)) as Doc;
-  // same for songs (deleted, or another account's): a restored revision or another device's copy may still name one.
+  // same for songs / clips (deleted, or another account's): a restored revision or another device's copy may still name one.
   // 'local:' refs stay: a guest book keeps them until its songs are moved to the account
-  doc = keepTracks(doc, await readyTracks(db, ownerId, audioIds(doc), false, bookId)); // with bookId: also visitors' voice wishes to it
-  return storableVideos(db, ownerId, doc);
+  return keepVideos(keepTracks(doc, tracks), id => videos.has(id));
 }
 export const meta = (doc: Doc) => ({ title: doc.cover.title || doc.site.title, themeKey: doc.theme });
 
@@ -50,7 +53,7 @@ const prune = (t: Tx, bookId: string) => t.execute(sql`delete from ${bookRevisio
   (select id from ${bookRevisions} where book_id = ${bookId} order by created_at desc, id desc limit ${KEEP_REVISIONS})`);
 
 /** Writes the next version of a locked book: an 'autosave' revision at most every 5 minutes, republished if the share auto-updates. */
-export async function saveDoc(t: Tx, bookId: string, version: number, doc: Doc) {
+export async function saveDoc(t: Tx, bookId: string, version: number, doc: Doc, auto?: boolean) {
   const [b] = await t.update(books).set({ doc, ...meta(doc), version: version + 1, updatedAt: sql`now()` })
     .where(eq(books.id, bookId)).returning({ version: books.version, updatedAt: books.updatedAt });
   const recent = await t.select({ id: bookRevisions.id }).from(bookRevisions)
@@ -59,7 +62,7 @@ export async function saveDoc(t: Tx, bookId: string, version: number, doc: Doc) 
     await t.insert(bookRevisions).values({ bookId, version: b!.version, doc, reason: 'autosave' });
     await prune(t, bookId);
   }
-  await publish(t, bookId, doc, b!.version, true);
+  if (auto !== false) await publish(t, bookId, doc, b!.version, !auto);
   return b!;
 }
 
@@ -107,7 +110,8 @@ export function bookRoutes(app: App) {
       .from(books).leftJoin(bookStats, eq(bookStats.bookId, books.id)).where(owned(req.user!.id, req.params.id));
     if (!b) throw notFound();
     // one map instead of one request per image / clip
-    return { ...b, assetUrls: await assetUrls(db, storage, req.user!.id, assetIds(b.doc)), videoUrls: await videoUrls(db, storage, req.user!.id, videoIds(b.doc)) };
+    const [assets, videos] = await Promise.all([assetUrls(db, storage, req.user!.id, assetIds(b.doc)), videoUrls(db, storage, req.user!.id, videoIds(b.doc))]);
+    return { ...b, assetUrls: assets, videoUrls: videos };
   });
 
   app.put('/api/books/:id', { ...docLimit, schema: { params: Params, body: DocBody } }, async (req, reply) => {
@@ -115,12 +119,16 @@ export function bookRoutes(app: App) {
     if (!Number.isInteger(ifMatch)) throw httpError(428, 'version_required', 'Thiếu header If-Match: <version>.');
     const where = owned(req.user!.id, req.params.id), doc = await storableDoc(db, req.user!.id, req.body.doc, req.params.id);
     const r = await tx(async t => {
-      const [cur] = await t.select().from(books).where(where).for('update');
+      const [cur] = await t.select({ id: books.id, version: books.version, auto: sql<boolean>`coalesce(${bookShares.autoUpdate}, false)` })
+        .from(books).leftJoin(bookShares, eq(bookShares.bookId, books.id)).where(where).for('update', { of: books });
       if (!cur) throw notFound();
-      if (cur.version !== ifMatch) return { conflict: { version: cur.version, doc: cur.doc, updatedAt: cur.updatedAt } };
+      if (cur.version !== ifMatch) {
+        const [c] = await t.select({ version: books.version, doc: books.doc, updatedAt: books.updatedAt }).from(books).where(eq(books.id, cur.id));
+        return { conflict: c! };
+      }
       // under the book lock: a letter deleted meanwhile is either rejected here or stripped after this commits
       if ((await badLetterRefs(t, cur.id, doc)).size) throw httpError(400, 'bad_msg_ref', 'Sách tham chiếu tới thư không tồn tại hoặc không được phép công khai.');
-      return { saved: await saveDoc(t, cur.id, cur.version, doc) };
+      return { saved: await saveDoc(t, cur.id, cur.version, doc, cur.auto) };
     });
     return r.conflict ? reply.code(409).send(r.conflict) : r.saved;
   });

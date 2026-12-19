@@ -109,6 +109,13 @@ describe('share gate: enabled → expiry → password', () => {
     expect((await browser().unlock(token, '1234')).statusCode).toBe(204); // another IP
   });
 
+  it('parallel wrong tries cannot get past the limit (counted before the password check)', async () => {
+    const { token } = await sharedBook({ password: '1234' }), ip = '10.9.9.8';
+    const codes = (await Promise.all(Array.from({ length: 10 }, (_, i) => browser(undefined, ip).unlock(token, 'sai' + i)))).map(r => r.statusCode);
+    expect(codes.filter(c => c === 401)).toHaveLength(5);
+    expect(codes.filter(c => c === 429)).toHaveLength(5);
+  });
+
   it('the password rules: ≥ 4 characters, stored as argon2id, the owner sees only that one is set', async () => {
     const { id, put, st } = await sharedBook();
     expect(st.hasPassword).toBe(false);

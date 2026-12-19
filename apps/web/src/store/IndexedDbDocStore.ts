@@ -9,6 +9,8 @@ import { localSource, saveLocalGain } from './audioLibrary';
 // v2 (phase 14b) adds the 'audio' store (guest songs, see audioLibrary), v3 (15a) 'assets' (guest images as WebP blobs);
 // 'kv' and its 'doc' key are untouched
 const DB = 'pinwheel-book-editor', STORE = 'kv', KEY = 'doc', IMAGES = 'assets';
+// phase 24b: the book each theme left behind on a theme switch, `theme:<key>` in 'kv' (images stay in the shared 'assets' store)
+const DRAFT = (k: string) => 'theme:' + k, DRAFTS = () => IDBKeyRange.bound('theme:', 'theme;', false, true);
 let dbp: Promise<IDBDatabase> | null = null;
 const open = () => dbp ??= new Promise<IDBDatabase>((res, rej) => {
   const r = indexedDB.open(DB, 3);
@@ -76,7 +78,13 @@ export class IndexedDbDocStore implements DocStore {
 
   // this.assets holds only unconverted legacy images, so a removed image stays removed
   async save(doc: Doc) { await tx('readwrite', s => s.put({ ...doc, assets: this.assets }, KEY)); }
-  async clear() { this.assets = {}; this.close(); this.images.clear(); await tx('readwrite', s => s.clear(), IMAGES); await tx('readwrite', s => s.delete(KEY)); }
+  async clear() { this.assets = {}; this.close(); this.images.clear(); await tx('readwrite', s => s.clear(), IMAGES); await tx('readwrite', s => s.delete(KEY)); await tx('readwrite', s => s.delete(DRAFTS())); }
+  /** Theme switch: keep the book being left (overwrites that theme's older draft). */
+  async saveDraft(doc: Doc) { await tx('readwrite', s => s.put({ ...doc, assets: this.assets }, DRAFT(doc.theme))); }
+  /** The book a theme was left with, null = none. Throws on an invalid one (never replaced silently). */
+  async draft(key: string): Promise<Doc | null> { const raw = await tx<unknown>('readonly', s => s.get(DRAFT(key))); return raw == null ? null : parseDoc(raw); }
+  /** Every draft except the open book's theme (that one is stale: the open book replaced it). */
+  async drafts(except: string): Promise<Doc[]> { return (await tx<unknown[]>('readonly', s => s.getAll(DRAFTS()))).map(r => parseDoc(r)).filter(d => d.theme !== except); }
   async putAsset(img: NormalizedImage) {
     for (const r of this.images.values()) if (r.sourceSha256 === img.sourceSha256) return 'asset:' + r.id;
     const id = uid('a'); await this.keep(id, img); return 'asset:' + id;

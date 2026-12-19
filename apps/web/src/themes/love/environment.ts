@@ -108,7 +108,7 @@ export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql
   const [rc, rx] = mkCanvas(128, 256); rx.fillStyle = 'rgba(220,230,240,.07)'; rx.fillRect(0, 0, 128, 256);
   for (let i = 0; i < 18; i++) { const x = rr(4, 124), y0 = rr(0, 160); rx.strokeStyle = 'rgba(235,242,250,.28)'; rx.lineWidth = rr(.8, 1.6); rx.beginPath(); for (let y = y0; y < y0 + rr(30, 90); y += 4) rx.lineTo(x + Math.sin(y * .15) * 1.2, y); rx.stroke(); }
   for (let i = 0; i < 170; i++) { rx.fillStyle = `rgba(240,245,252,${rr(.25, .55)})`; rx.beginPath(); rx.arc(rr(0, 128), rr(0, 256), rr(.6, 2), 0, 7); rx.fill(); }
-  const glassMat = new THREE.MeshBasicMaterial({ map: tex(rc), transparent: true, depthWrite: false, side: THREE.DoubleSide });
+  const glassMat = new THREE.MeshBasicMaterial({ map: tex(rc), transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }); // flat panes: no back-then-front pass needed
   for (const [z0, z1, x] of [[D.z0 + .06, DZ + .03, LX - .03], [DZ - .03, D.z1 - .06, LX + .02]] as const) add(new THREE.Mesh(new THREE.PlaneGeometry(z1 - z0 - .1, 2.2).rotateY(Math.PI / 2).translate(x, 1.24, (z0 + z1) / 2), glassMat));
 
   // sheer linen curtains either side of the door, gathered in folds; sway is a vertex animation (top edge fixed)
@@ -180,6 +180,7 @@ export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql
   }
   setSun();
 
+  const curtainBox = new THREE.Box3(new THREE.Vector3(LX - .1, 0, -3.1), new THREE.Vector3(LX + .35, CH, .5));
   const pose = (t: number) => {
     for (let i = 0; i < cpos.count; i++) {
       const y = cbase[i * 3 + 1]!, z = cbase[i * 3 + 2]!, k = 1 - y / CH;
@@ -190,10 +191,10 @@ export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql
   pose(0);
   return {
     floor, setSun,
-    update(_dt, elapsed, paused, motesOn) {
+    update(_dt, elapsed, paused, motesOn, frustum) {
       motes.visible = motesOn && room.night < 1;
       if (paused) return;
-      pose(elapsed);
+      if (!frustum || frustum.intersectsBox(curtainBox)) pose(elapsed);
       if (motes.visible) {
         for (let i = 0; i < MOTES; i++) { const b = moteBase[i]!; motePos[i * 3] = b.x + Math.sin(elapsed * .25 + i) * .06; motePos[i * 3 + 1] = b.y + Math.sin(elapsed * .2 + i * 1.7) * .05; motePos[i * 3 + 2] = b.z + Math.cos(elapsed * .22 + i * .7) * .06; }
         moteAttr.needsUpdate = true;

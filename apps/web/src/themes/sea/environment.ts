@@ -143,23 +143,26 @@ export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql
   }
   setSun();
 
-  const pose = (t: number) => {
-    const swash = Math.sin(t * .8) * .16;
-    for (let i = 0; i < wpos.count; i++) {
-      const x = wbase[i * 3]!, z0 = wbase[i * 3 + 2]!, f = (SHORE - z0) / WD, edge = Math.pow(1 - f, 8);
-      const z = z0 + edge * swash;
-      wpos.setXYZ(i, x, .012 + (.012 + .03 * Math.min(1, f * 4)) * (Math.sin(x * 1.1 + t * 1.3) * .6 + Math.sin(z * 1.9 - t * 1.7 + x * .3) * .4), z);
+  const shoreBox = new THREE.Box3(new THREE.Vector3(-WW / 2, -.2, SHORE - WD), new THREE.Vector3(WW / 2, .3, SHORE + .25));
+  const pose = (t: number, motesOn = true, frustum?: THREE.Frustum) => {
+    if (!frustum || frustum.intersectsBox(shoreBox)) {
+      const swash = Math.sin(t * .8) * .16;
+      for (let i = 0; i < wpos.count; i++) {
+        const x = wbase[i * 3]!, z0 = wbase[i * 3 + 2]!, f = (SHORE - z0) / WD, edge = Math.pow(1 - f, 8);
+        const z = z0 + edge * swash;
+        wpos.setXYZ(i, x, .012 + (.012 + .03 * Math.min(1, f * 4)) * (Math.sin(x * 1.1 + t * 1.3) * .6 + Math.sin(z * 1.9 - t * 1.7 + x * .3) * .4), z);
+      }
+      wpos.needsUpdate = true; wgeo.computeVertexNormals();
+      // front sits just past the faded water edge; brightest while the swash runs up, thinning as it drains
+      foam.position.z = SHORE + .04 + swash; foamTex.offset.x = t * .006; foamMat.opacity = .72 + .23 * Math.cos(t * .8);
+      crests.forEach(c => {
+        const p = (((t * .8 - Math.PI / 2) / (Math.PI * 2) + c.o) % 1 + 1) % 1; // p → 1 when the swash peaks
+        c.m.position.z = SHORE + .16 - (1 - p) * 3; c.map.offset.x = c.o * 1.7 + t * .004;
+        c.mat.opacity = Math.pow(Math.sin(Math.PI * p), .8) * .5;
+      });
     }
-    wpos.needsUpdate = true; wgeo.computeVertexNormals();
-    // front sits just past the faded water edge; brightest while the swash runs up, thinning as it drains
-    foam.position.z = SHORE + .04 + swash; foamTex.offset.x = t * .006; foamMat.opacity = .72 + .23 * Math.cos(t * .8);
-    crests.forEach(c => {
-      const p = (((t * .8 - Math.PI / 2) / (Math.PI * 2) + c.o) % 1 + 1) % 1; // p → 1 when the swash peaks
-      c.m.position.z = SHORE + .16 - (1 - p) * 3; c.map.offset.x = c.o * 1.7 + t * .004;
-      c.mat.opacity = Math.pow(Math.sin(Math.PI * p), .8) * .5;
-    });
     glint.rotation.y = t * .05; glintMat.opacity = glintBase * (.8 + .2 * Math.sin(t * 2.3));
-    for (const q of gulls) {
+    if (motesOn) for (const q of gulls) {
       const a = q.ph + t * q.w, vx = -Math.sin(a) * Math.sign(q.w), vz = Math.cos(a) * Math.sign(q.w);
       q.g.position.set(q.cx + Math.cos(a) * q.r, q.cy + Math.sin(t * .7 + q.ph) * .15, q.cz + Math.sin(a) * q.r);
       q.g.rotation.set(0, Math.atan2(-vz, vx), 0); q.g.rotateX(-Math.sign(q.w) * .25);
@@ -170,9 +173,9 @@ export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql
   pose(0);
   return {
     floor, setSun, shadowsMove: true,
-    update(_dt, elapsed, paused, motesOn) {
+    update(_dt, elapsed, paused, motesOn, frustum) {
       for (const q of gulls) q.g.visible = motesOn;
-      if (!paused) pose(elapsed);
+      if (!paused) pose(elapsed, motesOn, frustum);
     },
     dispose() {
       added.forEach(o => { scene.remove(o); disposeTree(o); });

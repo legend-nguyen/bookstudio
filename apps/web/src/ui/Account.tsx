@@ -1,21 +1,21 @@
 // Account chrome: sign-in button / avatar menu, "Sách của tôi" shelf, version history, share dialog, conflict and guest-upload dialogs.
 import type { Doc } from '@bs/shared';
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { loadAllThemes, loadTheme, THEMES } from '../themes';
+import { loadTheme, THEMES } from '../themes';
 import { ApiError, api } from '../store/api';
 import { CloudDocStore } from '../store/CloudDocStore';
 import { createBook, deleteAccount, dismissGuestOffer, logout, openBook, signIn, uploadGuest, useAccount, type BookMeta } from './auth';
 import { useEngine } from './engineContext';
 import { Dialog } from './Dialog';
 import { ask, askText } from './ask';
-import { ago } from './Letters';
+import { ago } from './mailBits';
 
 interface Revision { id: number; version: number; reason: 'autosave' | 'import' | 'restore' | 'conflict'; createdAt: string }
 const REASON: Record<Revision['reason'], string> = { autosave: 'Tự động lưu', import: 'Nhập từ tệp', restore: 'Trước khi khôi phục', conflict: 'Bản không được chọn khi xung đột' };
 export const when = (s: string) => new Date(s).toLocaleString('vi-VN');
 const close = () => useAccount.setState({ panel: null });
 const Mailbox = lazy(() => import('./Mailbox')); // owner-only, so visitors and guests never load it
-const TemplateGallery = lazy(() => Promise.all([import('./TemplateGallery'), loadAllThemes()]).then(([m]) => m)); // its previews draw every theme
+const TemplateGallery = lazy(() => import('./TemplateGallery')); // each card loads its own theme chunk as it scrolls into view
 const ShareDialog = lazy(() => import('./ShareDialog')); // owners only: video library, link-preview picture, QR
 export const DAY = 864e5;
 export const views = (n: number, last: string | null) => `👁 ${n.toLocaleString('vi-VN')} lượt xem${last ? ` · lần cuối ${ago(last)}` : ''}`;

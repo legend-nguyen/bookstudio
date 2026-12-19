@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, type CSSProperties, type ReactNode } from 'r
 import type { ChatIcon } from '@bs/shared';
 import { CloudDocStore } from '../store/CloudDocStore';
 import { useAccount } from './auth';
-import { LetterPanel, MailboxButton } from './Letters';
+import { MailboxButton } from './mailBits';
 import { useEngine, useSiteDoc } from './engineContext';
 import type { Likeable } from './LikeButton';
 import { useUi } from './store';
@@ -21,6 +21,7 @@ export const CHAT_ICON_LABELS: Record<ChatIcon, string> = { bubble: 'Bong bóng'
 const ink = (hex: string) => { const n = parseInt((hex || '#000').slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255; return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? '#2a1606' : '#ffffff'; };
 
 const LikeButton = lazy(() => import('./LikeButton')); // guests (local book) never load the likes code
+const LetterPanel = lazy(() => import('./Letters').then(m => ({ default: m.LetterPanel }))); // only once the chat panel opens
 
 /** The fixed corner cluster: [heart][launcher] in chat.side's corner (mirrored on the left); without chat the heart takes the corner. */
 export function FloatingActions() {
@@ -49,7 +50,7 @@ function ChatWidget() {
   return (
     <div id="chat" className={'chat' + (open ? ' open' : '') + (cfg.side === 'left' ? ' left' : '')} style={style}
       onKeyDown={e => { if (e.key === 'Escape' && open) { e.stopPropagation(); toggle(false); } }}>
-      <div className="chat-panel">{open && <LetterPanel onClose={() => toggle(false)} />}</div>
+      <div className="chat-panel">{open && <Suspense><LetterPanel onClose={() => toggle(false)} /></Suspense>}</div>
       {owner ? <MailboxButton store={owner} className="chat-launch mb-launch" />
         : <button className="chat-launch" aria-label={cfg.title || 'Gửi lời nhắn'} aria-expanded={open} onClick={() => toggle()}>
           {img ? <img src={img} alt="" crossOrigin="anonymous" /> : ICONS[cfg.icon as keyof typeof ICONS] ?? ICONS.bubble}

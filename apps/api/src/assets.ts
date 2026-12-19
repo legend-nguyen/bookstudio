@@ -9,7 +9,7 @@ import type { App } from './app';
 import { dropBookLetters } from './audio';
 import { notFound, Params, UUID } from './books';
 import type { Db, Tx } from './db';
-import { assets, bookShares, books, sessions, users } from './db/schema';
+import { assets, bookShares, books, sessions, shareUnlockFails, users } from './db/schema';
 import { httpError } from './errors';
 import { AUDIO_CACHE as IMMUTABLE, sweepOrphans, type BucketStorage } from './storage';
 
@@ -51,10 +51,10 @@ export async function assetUrls(db: Db | Tx, storage: BucketStorage | null, owne
   if (!storage || !ids.length) return out;
   const rows = await db.select({ id: assets.id, full: assets.storageKey, thumb: assets.thumbKey }).from(assets)
     .where(and(eq(assets.ownerId, owner), inArray(assets.id, ids), eq(assets.status, 'ready'), isNotNull(assets.storageKey)));
-  for (const r of rows) {
-    const f = await storage.presignGet(r.full!);
-    out[r.id] = { full: f.url, thumb: r.thumb ? (await storage.presignGet(r.thumb)).url : f.url, expiresAt: f.expiresAt };
-  }
+  await Promise.all(rows.map(async r => {
+    const [f, t] = await Promise.all([storage.presignGet(r.full!), r.thumb ? storage.presignGet(r.thumb) : null]);
+    out[r.id] = { full: f.url, thumb: t ? t.url : f.url, expiresAt: f.expiresAt };
+  }));
   return out;
 }
 
@@ -108,6 +108,7 @@ export async function gcAssets(db: Db, storage: BucketStorage | null) {
   await db.delete(books).where(isNotNull(books.deletedAt));
   if (storage) await storage.delete(wishes);
   await db.delete(sessions).where(lt(sessions.expiresAt, sql`now()`)); // else every sign-in leaves a row forever
+  await db.delete(shareUnlockFails).where(lt(shareUnlockFails.since, sql`now() - interval '1 day'`)); // wrong password tries, long out of their window
   const pending = await db.delete(assets).where(and(eq(assets.status, 'pending'), lt(assets.createdAt, sql`now() - interval '1 hour'`))).returning(cols);
   // 50 owners per statement: one statement would hold every owner's docs as text at once, and a timeout would undo all of it.
   // shortcut: still reads every image owner's docs each night, fine to a few thousand books; past that, only re-check owners whose books changed since the last run

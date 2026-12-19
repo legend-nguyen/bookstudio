@@ -1,16 +1,16 @@
 // "Sách mới từ mẫu" (phase 24): cards of the book templates (cover + first two pages painted by renderPage, lazily, one
-// at a time, cached as small images), filters, search, then a short form with a live cover preview and "Tạo sách".
+// at a time, cached as small images) of the open book's theme, then a short form with a live cover preview and "Tạo sách".
 // Lazy-loaded from <AccountLayer>.
 import { COVER_H, PX, PY, parseDoc, type Doc } from '@bs/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BOOK_TEMPLATES, FIELD_LABEL, type BookTemplate, type TemplateValues } from '../core/bookTemplates';
 import { exportJSON } from '../core/editing/controller';
-import { fontsReady, renderPage } from '../core/render';
-import { getTheme } from '../themes';
+import { fontsReady, loadFonts, renderPage } from '../core/render';
+import { getTheme, loadTheme, THEMES } from '../themes';
 import { api } from '../store/api';
 import { openBook, useAccount } from './auth';
 import { Dialog } from './Dialog';
-import { useEngine } from './engineContext';
+import { useDoc, useEngine } from './engineContext';
 
 const W = 240;
 /** Paints surface `i` (0 = cover) of `doc` into `cv` at W px wide. */
@@ -20,7 +20,9 @@ function paint(cv: HTMLCanvasElement, doc: Doc, i: number) {
   renderPage(cv.getContext('2d')!, s, { theme, doc, assetUrl: r => r, t: 1.4, scale: W / PX, surfId: s.id });
 }
 
-// previews: built once per session, drawn one per frame (never more than one canvas in flight), kept as data URLs
+// previews: built once per session, drawn one per frame (never more than one canvas in flight), kept as data URLs.
+// Each card fetches only its own theme chunk (docOf / paint need it loaded); names come from the eager THEMES info.
+const themeName = (k: string) => THEMES[k]?.name ?? k;
 const docs = new Map<string, Doc>(), thumbs = new Map<string, string[]>();
 const docOf = (t: BookTemplate) => docs.get(t.key) ?? docs.set(t.key, t.build(getTheme(t.themeKey), {})).get(t.key)!;
 const queue: { t: BookTemplate; done: (urls: string[]) => void }[] = [];
@@ -30,8 +32,10 @@ async function drain() {
   await fontsReady();
   const cv = document.createElement('canvas');
   for (let job; (job = queue.shift());) {
-    const urls: string[] = [];
-    for (let i = 0; i < 3; i++) { paint(cv, docOf(job.t), i); urls.push(cv.toDataURL('image/webp', .8)); await new Promise(requestAnimationFrame); }
+    await loadTheme(job.t.themeKey);
+    const urls: string[] = [], d = docOf(job.t);
+    await loadFonts(d, getTheme(d.theme));
+    for (let i = 0; i < 3; i++) { paint(cv, d, i); urls.push(cv.toDataURL('image/webp', .8)); await new Promise(requestAnimationFrame); }
     thumbs.set(job.t.key, urls); job.done(urls);
   }
   running = false;
@@ -53,7 +57,7 @@ function Card({ t, onPick }: { t: BookTemplate; onPick: () => void }) {
     <button ref={ref} className="tpl-card" onClick={onPick}>
       <span className="tpl-pv">{urls ? urls.map((u, i) => <img key={i} src={u} alt="" />) : <i aria-hidden />}</span>
       <b>{t.name}</b>
-      <small>{[...new Set([getTheme(t.themeKey).name, ...t.tags])].join(' · ')}</small>
+      <small>{[...new Set([themeName(t.themeKey), ...t.tags])].join(' · ')}</small>
     </button>
   );
 }
@@ -62,7 +66,7 @@ function Form({ t, onBack }: { t: BookTemplate; onBack: () => void }) {
   const engine = useEngine(), user = useAccount(s => s.user);
   const [v, setV] = useState<TemplateValues>({}), [busy, setBusy] = useState(false), [confirm, setConfirm] = useState(false);
   const cv = useRef<HTMLCanvasElement>(null), doc = useMemo(() => t.build(getTheme(t.themeKey), v), [t, v]);
-  useEffect(() => { let live = true; void fontsReady().then(() => { if (live && cv.current) paint(cv.current, doc, 0); }); return () => { live = false; }; }, [doc]);
+  useEffect(() => { let live = true; void Promise.all([fontsReady(), loadFonts(doc, getTheme(doc.theme))]).then(() => { if (live && cv.current) paint(cv.current, doc, 0); }); return () => { live = false; }; }, [doc]);
   const create = async () => {
     setBusy(true);
     try {
@@ -98,24 +102,12 @@ function Form({ t, onBack }: { t: BookTemplate; onBack: () => void }) {
 }
 
 export default function TemplateGallery() {
-  const [pick, setPick] = useState<BookTemplate | null>(null), [chip, setChip] = useState(''), [q, setQ] = useState('');
-  const chips = useMemo(() => [...new Set(BOOK_TEMPLATES.flatMap(t => [getTheme(t.themeKey).name, ...t.tags]))], []);
-  const norm = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd').toLowerCase();
-  const list = BOOK_TEMPLATES.filter(t => {
-    const words = [t.name, t.description, getTheme(t.themeKey).name, ...t.tags];
-    return (!chip || words.includes(chip)) && (!q || norm(words.join(' ')).includes(norm(q.trim())));
-  });
+  const [pick, setPick] = useState<BookTemplate | null>(null), theme = useDoc().theme;
+  const list = BOOK_TEMPLATES.filter(t => t.themeKey === theme); // only the open book's theme (switching theme is the theme panel's job)
   return (
-    <Dialog title={pick ? `Mẫu “${pick.name}”` : 'Bắt đầu từ mẫu'} wide onClose={() => useAccount.setState({ panel: null })}>
-      {pick ? <Form t={pick} onBack={() => setPick(null)} /> : <>
-        <div className="tpl-bar">
-          <input type="search" value={q} onChange={e => setQ(e.target.value)} placeholder="Tìm mẫu…" aria-label="Tìm mẫu sách" />
-          <div className="tpl-chips" role="group" aria-label="Lọc theo chủ đề">
-            {['', ...chips].map(c => <button key={c} className={'btn' + (c === chip ? ' pri' : '')} aria-pressed={c === chip} onClick={() => setChip(c)}>{c || 'Tất cả'}</button>)}
-          </div>
-        </div>
-        {list.length ? <div className="tpl-grid">{list.map(t => <Card key={t.key} t={t} onPick={() => setPick(t)} />)}</div> : <p className="muted">Không có mẫu nào khớp.</p>}
-      </>}
+    <Dialog title={pick ? `Mẫu “${pick.name}”` : `Mẫu sách · ${themeName(theme)}`} wide onClose={() => useAccount.setState({ panel: null })}>
+      {pick ? <Form t={pick} onBack={() => setPick(null)} />
+        : list.length ? <div className="tpl-grid">{list.map(t => <Card key={t.key} t={t} onPick={() => void loadTheme(t.themeKey).then(() => setPick(t))} />)}</div> : <p className="muted">Chủ đề này chưa có mẫu sách.</p>}
     </Dialog>
   );
 }

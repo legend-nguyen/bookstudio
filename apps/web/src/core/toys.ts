@@ -10,7 +10,7 @@ const BOX = new THREE.Box3(), SIZE = new THREE.Vector3();
 export class ToyManager {
   root = new THREE.Group(); objs = new Map<string, ToyObj>();
   ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>; ringFor: string | null = null;
-  theme!: Theme; private clock = 0; private changed = true;
+  theme!: Theme; private clock = 0; private changed = true; private ringDirty = true;
   constructor(public scene: THREE.Scene) {
     scene.add(this.root);
     this.ring = new THREE.Mesh(new THREE.RingGeometry(.9, 1, 48).rotateX(-Math.PI / 2),
@@ -32,7 +32,7 @@ export class ToyManager {
   sync(t: Toy) {
     const o = this.objs.get(t.id); if (!o) return;
     o.outer.position.set(t.x, t.y || 0, t.z); o.outer.rotation.y = t.ry || 0; o.outer.scale.setScalar(t.s || 1);
-    o.baseY = t.y || 0; this.changed = true;
+    o.baseY = t.y || 0; this.changed = this.ringDirty = true;
   }
   rebuild(t: Toy) { this.remove(t.id); this.add(t); }
   remove(id: string) {
@@ -49,13 +49,13 @@ export class ToyManager {
     return o ? (o.userData.id as string) : null;
   }
   hop(id: string) { const o = this.objs.get(id); if (o && o.hop <= 0) o.hop = 1; }
-  showRing(id: string | null) { this.ringFor = id; this.ring.visible = !!id; }
+  showRing(id: string | null) { this.ringFor = id; this.ring.visible = !!id; this.ringDirty = true; }
   /** Returns how shadows are affected: 'now' (a toy was added/moved/removed or hops), 'anim' (spinners / ticks keep moving casters), or null. */
   update(dt: number, paused: boolean, music = true): 'now' | 'anim' | null {
     if (!paused) this.clock += dt;
     let res: 'now' | 'anim' | null = this.changed ? 'now' : null; this.changed = false;
     for (const u of this.objs.values()) {
-      if (u.hop > 0) { u.hop = Math.max(0, u.hop - dt * 1.7); const s = Math.sin((1 - u.hop) * Math.PI); u.inner.position.y = s * .2; u.inner.rotation.y += dt * 3 * s; res = 'now'; }
+      if (u.hop > 0) { u.hop = Math.max(0, u.hop - dt * 1.7); const s = Math.sin((1 - u.hop) * Math.PI); u.inner.position.y = s * .2; u.inner.rotation.y += dt * 3 * s; res = 'now'; this.ringDirty = true; }
       if (paused) continue;
       const sps = u.inner.userData.spinners as Spinner[] | undefined, tick = u.inner.userData.tick as ((t: number) => void) | undefined;
       if (sps) for (const sp of sps) { if (sp.music && !music) continue; if (sp.amp) sp.obj.rotation[sp.axis] = Math.sin(this.clock * sp.speed) * sp.amp; else sp.obj.rotation[sp.axis] += sp.speed * dt; res ??= 'anim'; }
@@ -64,9 +64,12 @@ export class ToyManager {
     if (this.ringFor) {
       const o = this.objs.get(this.ringFor);
       if (!o) { this.showRing(null); return res; }
-      BOX.setFromObject(o.outer).getSize(SIZE);
-      const r = Math.max(SIZE.x, SIZE.z) * .62 + .06;
-      this.ring.position.set((BOX.min.x + BOX.max.x) / 2, .004, (BOX.min.z + BOX.max.z) / 2); this.ring.scale.setScalar(r);
+      if (this.ringDirty) { // footprint only changes on select / move / scale / rebuild / hop — not worth a tree walk every frame
+        BOX.setFromObject(o.outer).getSize(SIZE);
+        const r = Math.max(SIZE.x, SIZE.z) * .62 + .06;
+        this.ring.position.set((BOX.min.x + BOX.max.x) / 2, .004, (BOX.min.z + BOX.max.z) / 2); this.ring.scale.setScalar(r);
+        this.ringDirty = false;
+      }
       this.ring.material.opacity = .65 + Math.sin(performance.now() / 180) * .25;
     }
     return res;

@@ -1,8 +1,10 @@
 // The share dialog ("Chia sẻ sách"), split from Account.tsx so share-link viewers and guests never load it (video library, link-preview picture, QR).
-import { keepVideos, RIGHTS_LABEL, trackRefs, VIDEO_RIGHTS_LABEL, videoIds, type Doc, type UserVideo } from '@bs/shared';
+import { keepVideos, parseDoc, RIGHTS_LABEL, trackRefs, VIDEO_RIGHTS_LABEL, videoIds, type Doc, type ImageSize, type UserVideo } from '@bs/shared';
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { subscribeUserTracks, userTracks } from '../core/audio/tracks';
+import { loadTheme } from '../themes';
 import { api } from '../store/api';
+import type { UrlMap } from '../store/assetUrls';
 import { cloudAudio } from '../store/audioLibrary';
 import { CloudDocStore } from '../store/CloudDocStore';
 import { videoLib } from '../store/videoLibrary';
@@ -18,6 +20,11 @@ const localYmd = (d: Date) => d.toLocaleDateString('sv'); // YYYY-MM-DD in the u
 /** The end of a picked day (date input) in the user's time zone, as an ISO instant. */
 const endOfDay = (ymd: string) => { const [y, m, d] = ymd.split('-').map(Number); return new Date(y!, m! - 1, d!, 23, 59, 59).toISOString(); };
 const rel = (u: string) => { const x = new URL(u); return x.pathname + x.search; }; // same origin in prod; dev serves /og via the proxy
+const urlOf = (m?: UrlMap) => (ref: string, size: ImageSize = 'full') => {
+  if (!ref.startsWith('asset:')) return ref;
+  const id = ref.slice(6);
+  return m?.[id]?.[size] ?? `/api/assets/${id}${size === 'thumb' ? '?size=thumb' : ''}`;
+};
 
 interface ShareState { enabled: boolean; url: string | null; autoUpdate: boolean; publishedVersion: number | null; publishedAt: string | null; hasUnpublishedChanges: boolean; hasPassword: boolean; expiresAt: string | null; viewCount: number; lastViewedAt: string | null;
   og: { url: string; title: string; description: string; image: string } | null; ogHash: string | null }
@@ -27,24 +34,35 @@ export default function ShareDialog({ id }: { id: string }) {
   const [st, setSt] = useState<ShareState | null>(null), [busy, run] = useAction(), url = `/api/books/${id}/share`;
   const done = () => useAccount.setState({ sharing: null });
   // uploaded songs of this book whose rights are not confirmed: publish leaves them out
-  const tracks = useSyncExternalStore(subscribeUserTracks, userTracks), [other, setOther] = useState<Doc | null>(null), doc = id === bookId ? engine.doc : other, refs = doc && trackRefs(doc);
-  useEffect(() => { if (user && id !== bookId) void api<{ doc: Doc }>(`/api/books/${id}`).then(r => setOther(r.doc), () => undefined); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const tracks = useSyncExternalStore(subscribeUserTracks, userTracks), [other, setOther] = useState<{ doc: Doc; assetUrls?: UrlMap } | null>(null);
+  const doc = id === bookId ? engine.doc : other?.doc ?? null, refs = doc && trackRefs(doc);
+  const assetUrl = id === bookId ? (r: string, z?: ImageSize) => store!.assetUrl(r, z) : urlOf(other?.assetUrls);
   const [editPw, setEditPw] = useState(false), [pw, setPw] = useState(''), [showPw, setShowPw] = useState(false), [pwErr, setPwErr] = useState('');
   const [pick, setPick] = useState<string | null>(null), [qr, setQr] = useState(false), [ogBusy, setOgBusy] = useState(false);
   // the link preview picture follows the published cover; only drawn when the doc here is exactly the published one (never leaks unpublished edits)
-  const got = (s: ShareState, force = false) => {
+  const got = (s: ShareState, force = false, d = doc, au = assetUrl) => {
     setSt(s);
     // a password link never shows its preview picture (the server serves the generic one): nothing to draw
-    if (!doc || !store || !s.enabled || s.hasPassword || s.publishedVersion === null || s.hasUnpublishedChanges || (id === bookId && store instanceof CloudDocStore && store.dirty)) return;
+    if (!d || !store || !s.enabled || s.hasPassword || s.publishedVersion === null || s.hasUnpublishedChanges || (id === bookId && store instanceof CloudDocStore && store.dirty)) return;
     setOgBusy(true);
     void (async () => {
       // as published: without the clips whose rights are not confirmed (their posters must not reach a public picture)
-      const ok = new Set((await videoLib.list()).clips.filter(c => c.rightsConfirmed).map(c => c.id)), pub = keepVideos(doc, i => ok.has(i));
-      if (force || s.ogHash !== await coverHash(pub)) setSt(await uploadOg<ShareState>(id, pub, (r, z) => store.assetUrl(r, z)));
+      const ok = new Set((await videoLib.list()).clips.filter(c => c.rightsConfirmed).map(c => c.id)), pub = keepVideos(d, i => ok.has(i));
+      if (force || s.ogHash !== await coverHash(pub)) setSt(await uploadOg<ShareState>(id, pub, au));
     })()
       .catch(() => engine.toast('Chưa tạo được ảnh xem trước')).finally(() => setOgBusy(false));
   };
-  useEffect(() => { if (user) run(() => api<ShareState>(url).then(s => got(s))); }, [url]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!user) return;
+    run(async () => {
+      const [s, b] = await Promise.all([
+        api<ShareState>(url),
+        id === bookId ? null : api<{ doc: unknown; assetUrls?: UrlMap }>(`/api/books/${id}`).then(async r => { const d = parseDoc(r.doc); await loadTheme(d.theme); return { doc: d, assetUrls: r.assetUrls }; }),
+      ]);
+      if (b) setOther(b);
+      got(s, false, id === bookId ? engine.doc : b?.doc ?? null, id === bookId ? (r, z) => store!.assetUrl(r, z) : urlOf(b?.assetUrls));
+    });
+  }, [url]); // eslint-disable-line react-hooks/exhaustive-deps
   // video clips in this book without the rights box: publish removes them from the shared copy
   const [clips, setClips] = useState<UserVideo[]>([]), vids = doc ? new Set(videoIds(doc)) : null;
   useEffect(() => { if (user) void videoLib.list().then(r => setClips(r.clips), () => undefined); }, [user]);

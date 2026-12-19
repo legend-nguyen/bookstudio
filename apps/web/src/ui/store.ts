@@ -10,12 +10,21 @@ export interface UiState {
   quality: EngineEvents['quality']; qualityOpen: boolean; slide: SlideState; lightbox: string | null;
   /** Voice element whose recorder dialog is open (phase 20a); set by the editor, not an engine event. */
   recorder: string | null;
+  /** Active full-screen overlays (<Dialog>, portrait <RotateGate>): pauses the 3D WebGL loop underneath. */
+  overlays: number;
 }
 export const useUi = create<UiState>(() => ({
   ready: false, spread: 0, docVersion: 0, saveStatus: 'idle', mode: 'view', tab: 'page', selection: { surf: null, id: null }, inline: null, cropping: null, chatOpen: false, toySel: null, siteRev: 0,
   audio: { playing: false, ref: null, title: '', artist: '', generated: false, muted: false, volume: 1 }, uploads: [],
-  quality: { level: 0, auto: true }, qualityOpen: false, slide: { on: false, playing: false, ended: false, speed: 1 }, lightbox: null, recorder: null,
+  quality: { level: 0, auto: true }, qualityOpen: false, slide: { on: false, playing: false, ended: false, speed: 1 }, lightbox: null, recorder: null, overlays: 0,
 }));
+
+/** Holds one overlay pause token until the returned cleanup runs (safe when dialogs stack or outlive a book switch). */
+export function holdOverlay() {
+  useUi.setState(s => ({ overlays: s.overlays + 1 }));
+  let held = true;
+  return () => { if (held) { held = false; useUi.setState(s => ({ overlays: Math.max(0, s.overlays - 1) })); } };
+}
 
 /** Subscribes the store to an engine; returns the unsubscribe. */
 export function bindEngine(engine: Engine) {

@@ -7,7 +7,6 @@ import { CloudDocStore } from '../store/CloudDocStore';
 import { IndexedDbDocStore } from '../store/IndexedDbDocStore';
 import { bindEngine, useUi } from './store';
 import { EngineContext } from './engineContext';
-import { loadDocFonts } from './fonts';
 
 const NO_GL = 'Không mở được sách 3D. Hãy tải lại trang; nếu vẫn lỗi, bật “tăng tốc phần cứng” trong trình duyệt hoặc thử trình duyệt khác.';
 // edits are already in IndexedDB (600 ms debounce), so the reload this asks for loses nothing
@@ -23,7 +22,8 @@ export function SceneCanvas({ store, children }: { store: DocStore; children: Re
     // no WebGL (blocked GPU, hardware acceleration off) throws here; without the catch React unmounts everything → blank page
     try { engine = new Engine(ref.current!, store); } catch (e) { console.error('[book-studio] WebGL', e); queueMicrotask(() => setFailed(NO_GL)); return; }
     const unbind = bindEngine(engine), canvas = ref.current!, lost = () => setFailed(GL_LOST);
-    engine.on('docVersion', () => loadDocFonts(engine)); // boot emits it before the first frame
+    const syncPause = (s = useUi.getState()) => engine.setPaused(s.overlays > 0 || !!s.lightbox);
+    syncPause(); const unsubPause = useUi.subscribe(syncPause);
     canvas.addEventListener('webglcontextlost', lost);
     let alive = true;
     engine.boot().then(
@@ -31,7 +31,7 @@ export function SceneCanvas({ store, children }: { store: DocStore; children: Re
         if (store instanceof IndexedDbDocStore && store.migrated) { engine.toast(`Đã tối ưu ${store.migrated} ảnh trong sách`); store.migrated = 0; } } },
       e => { console.error('[book-studio] boot', e); if (alive) setFailed(NO_GL); },
     );
-    return () => { alive = false; canvas.removeEventListener('webglcontextlost', lost); unbind(); engine.dispose(); if (store instanceof IndexedDbDocStore) store.close(); setEngine(null); setFailed(null); useUi.setState(useUi.getInitialState()); };
+    return () => { alive = false; canvas.removeEventListener('webglcontextlost', lost); unsubPause(); unbind(); engine.dispose(); if (store instanceof IndexedDbDocStore) store.close(); setEngine(null); setFailed(null); useUi.setState(s => ({ ...useUi.getInitialState(), overlays: s.overlays })); };
   }, [store]);
   return (
     <>

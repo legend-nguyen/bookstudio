@@ -11,7 +11,8 @@ import type { CloudDocStore } from '../store/CloudDocStore';
 import { ask } from './ask';
 import { useAccount } from './auth';
 import { useEngine } from './engineContext';
-import { Avatar, errText, LetterCard, trapKeys, useMailLook, usePaged, VoiceWish, type Visibility, type WishVoice } from './Letters';
+import { Avatar, errText, LetterCard, useMailLook, usePaged, VoiceWish, type Visibility, type WishVoice } from './Letters';
+import { trapKeys } from './mailBits';
 
 interface Letter {
   id: number; sender: { id: string; name: string | null; avatarUrl: string | null }; body: string; allowPublic: boolean;

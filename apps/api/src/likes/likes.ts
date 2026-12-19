@@ -1,7 +1,7 @@
 // Phase 10a: likes through a share link. Accounts: one uuid[] per user; anonymous browsers: the signed bs_liked cookie.
 // The database never grows per like: book_stats holds the counter, nothing about visitors or IPs is stored.
 import type { LikeState } from '@bs/shared';
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { App } from '../app';
@@ -28,8 +28,8 @@ export const pruneLikeSets = async (db: Db) => (await db.execute(sql`update ${us
   set book_ids = array(select b from unnest(s.book_ids) b where exists (select 1 from ${books} where id = b))
   where exists (select 1 from unnest(s.book_ids) b where not exists (select 1 from ${books} where id = b))`)).rowCount ?? 0;
 
-/** Registers PUT /api/s/:token/like; returns what GET /api/s/:token needs. `live` = the enabled-share condition from shares.ts. */
-export function likeRoutes(app: App, live: (token: string) => SQL | undefined) {
+/** Registers PUT /api/s/:token/like (relies on the share gate's req.share); returns what GET /api/s/:token needs. */
+export function likeRoutes(app: App) {
   const { db, tx, config } = app;
   const secret = config.LIKE_COOKIE_SECRET;
 
@@ -78,8 +78,8 @@ export function likeRoutes(app: App, live: (token: string) => SQL | undefined) {
 
   /** Columns for the share query: the count is a primary-key lookup on book_stats (LEFT JOIN it). */
   const columns = (user: SessionUser | null) => ({
-    bookId: books.id, ownerId: books.ownerId, count: sql<number>`coalesce(${bookStats.likeCount}, 0)`.mapWith(Number),
-    liked: user ? sql<boolean>`exists(select 1 from ${userLikeSets} where ${userLikeSets.userId} = ${user.id} and ${books.id} = any(${userLikeSets.bookIds}))` : sql<boolean>`false`,
+    count: sql<number>`coalesce(${bookStats.likeCount}, 0)`.mapWith(Number),
+    liked: user ? sql<boolean>`exists(select 1 from ${userLikeSets} where ${userLikeSets.userId} = ${user.id} and ${bookShares.bookId} = any(${userLikeSets.bookIds}))` : sql<boolean>`false`,
   });
   function view(user: SessionUser | null, jar: Likes, b: { bookId: string; ownerId: string; count: number; liked: boolean }): LikeState {
     if (user?.id === b.ownerId) return { count: b.count, liked: false, canToggle: false, reason: 'owner' };
@@ -93,9 +93,9 @@ export function likeRoutes(app: App, live: (token: string) => SQL | undefined) {
     schema: { params: z.object({ token: z.string() }), body: z.object({ liked: z.boolean() }) },
   }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
+    if (!req.share) throw notFound();
+    const b = { id: req.share.bookId, ownerId: req.share.ownerId };
     const { user, jar } = await visitor(req, reply), { liked } = req.body;
-    const [b] = await db.select({ id: books.id, ownerId: books.ownerId }).from(bookShares).innerJoin(books, eq(books.id, bookShares.bookId)).where(live(req.params.token));
-    if (!b) throw notFound();
     if (b.ownerId === user?.id) throw httpError(403, 'owner', 'Bạn không thể thích sách của chính mình.');
     let count: number;
     if (user) {

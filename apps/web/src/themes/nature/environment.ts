@@ -137,26 +137,29 @@ export function buildEnvironment(scene: THREE.Scene, _r: THREE.WebGLRenderer, ql
   }
   setSun();
 
-  const pose = (t: number) => {
-    waterTex.offset.x = -t * .05;
+  const riverBox = new THREE.Box3(new THREE.Vector3(-FLOOR / 2, -.1, far - .2), new THREE.Vector3(FLOOR / 2, .2, near + .2));
+  const pose = (t: number, motesOn = true, frustum?: THREE.Frustum) => {
+    if (!frustum || frustum.intersectsBox(riverBox)) waterTex.offset.x = -t * .05;
     dappleTex.offset.set(Math.sin(t * .6) * .008, Math.cos(t * .45) * .008); dappleMat.opacity = dappleBase * (.85 + .15 * Math.sin(t * 1.7));
-    lf.forEach(l => {
-      const k = (t * l.sp + l.ph) % 1;
-      m4.compose(v.set(l.x + Math.sin(t * l.w + l.ph * 6) * .35, 3.4 * (1 - k), l.z + Math.cos(t * l.w * .7 + l.ph * 6) * .25),
-        q.setFromEuler(e.set(t * l.w + l.ph * 6, t * .9, t * l.w * .6)), sv.set(1, 1, 1));
-      leaves.setMatrixAt(l.i, m4);
-    });
-    leaves.instanceMatrix.needsUpdate = true;
+    if (motesOn) {
+      lf.forEach(l => {
+        const k = (t * l.sp + l.ph) % 1;
+        m4.compose(v.set(l.x + Math.sin(t * l.w + l.ph * 6) * .35, 3.4 * (1 - k), l.z + Math.cos(t * l.w * .7 + l.ph * 6) * .25),
+          q.setFromEuler(e.set(t * l.w + l.ph * 6, t * .9, t * l.w * .6)), sv.set(1, 1, 1));
+        leaves.setMatrixAt(l.i, m4);
+      });
+      leaves.instanceMatrix.needsUpdate = true;
+    }
   };
   pose(0);
   return {
     floor, setSun,
-    update(_dt, elapsed, paused, motesOn) {
+    update(_dt, elapsed, paused, motesOn, frustum) {
       leaves.visible = motesOn;
-      if (!paused) pose(elapsed);
+      if (!paused) pose(elapsed, motesOn, frustum);
     },
     dispose() {
-      added.forEach(o => { scene.remove(o); disposeTree(o); if (o instanceof THREE.InstancedMesh) o.dispose(); });
+      added.forEach(o => { scene.remove(o); disposeTree(o); });
       sky.dispose(); scene.background = null; scene.fog = null;
     },
   };

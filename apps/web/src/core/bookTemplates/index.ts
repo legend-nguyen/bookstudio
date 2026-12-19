@@ -260,8 +260,10 @@ export const BOOK_TEMPLATES: BookTemplate[] = [
       ] }; } }),
 ];
 
-/** First visit (nothing saved): a random theme, then a random template of that theme, with its default values. */
-export function randomTemplate(rnd = Math.random): BookTemplate {
-  const keys = [...new Set(BOOK_TEMPLATES.map(t => t.themeKey))], k = keys[Math.floor(rnd() * keys.length)];
-  const list = BOOK_TEMPLATES.filter(t => t.themeKey === k); return list[Math.floor(rnd() * list.length)]!;
+/** First visit (nothing saved): a random theme, then a random template of it, with its defaults. Theme switch: `themeKey` given. */
+export function randomTemplate(themeKey?: string, rnd = Math.random): BookTemplate {
+  const keys = [...new Set(BOOK_TEMPLATES.map(t => t.themeKey))], k = themeKey ?? keys[Math.floor(rnd() * keys.length)];
+  const list = BOOK_TEMPLATES.filter(t => t.themeKey === k);
+  if (!list.length) throw new Error(`no book template for theme ${k}`);
+  return list[Math.floor(rnd() * list.length)]!;
 }

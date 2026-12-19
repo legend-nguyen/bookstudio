@@ -1,10 +1,12 @@
 // Site dialogs: the shared <Dialog> frame and <AskHost>, which shows ask()/askText() from ./ask.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { onAsk, type Ask } from './ask';
-import { trapKeys } from './Letters';
+import { trapKeys } from './mailBits';
+import { holdOverlay } from './store';
 
 export function Dialog({ title, onClose, children, wide }: { title: string; onClose?: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  useEffect(holdOverlay, []);
   useEffect(() => { // focus moves into the dialog (unless an autoFocus field took it) and back to the opener on close
     const prev = document.activeElement as HTMLElement | null;
     if (!ref.current?.contains(document.activeElement)) ref.current?.focus();

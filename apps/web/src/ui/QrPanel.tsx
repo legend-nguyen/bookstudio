@@ -1,6 +1,6 @@
 // Phase 16: "Mã QR" in the share dialog (lazy: qrcode-generator loads only when opened). Encodes exactly the share URL.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { getTheme } from '../themes';
+import { getTheme, loadTheme } from '../themes';
 import { useEngine } from './engineContext';
 import { cardPng, download, drawQr, qrColors, qrMatrix, qrPng, qrSvg, slug, type Badge } from './qr';
 
@@ -8,7 +8,9 @@ const PREVIEW = 360; // canvas px, shown at 180 CSS px
 
 export default function QrPanel({ url, title, themeKey }: { url: string; title: string; themeKey: string }) {
   const engine = useEngine(), ref = useRef<HTMLCanvasElement>(null), [badge, setBadge] = useState<Badge>('none');
-  const th = getTheme(themeKey), col = qrColors(th.palette), m = useMemo(() => qrMatrix(url), [url]), name = slug(title);
+  const [th, setTh] = useState(() => getTheme(themeKey));
+  useEffect(() => { let live = true; void loadTheme(themeKey).then(t => { if (live) setTh(t); }); return () => { live = false; }; }, [themeKey]);
+  const col = qrColors(th.palette), m = useMemo(() => qrMatrix(url), [url]), name = slug(title);
   useEffect(() => { const c = ref.current?.getContext('2d'); if (c) drawQr(c, m, 0, 0, PREVIEW, col, badge, title); }, [m, col.fg, col.bg, badge, title]); // eslint-disable-line react-hooks/exhaustive-deps -- col is rebuilt each render
   const save = (f: () => Promise<Blob> | Blob, file: string) => Promise.resolve().then(f).then(b => download(b, file), () => engine.toast('Không tạo được ảnh, thử lại nhé'));
   return (

@@ -8,7 +8,7 @@ const own = (r: Res) => r.userData.shared !== true;
 
 export function disposeTree(root: THREE.Object3D, maps = true) {
   root.traverse(o => {
-    if (o instanceof THREE.Light) o.dispose();
+    if (o instanceof THREE.Light || (o instanceof THREE.InstancedMesh && own(o))) o.dispose();
     const m = o as Partial<THREE.Mesh>;
     if (m.geometry && own(m.geometry)) m.geometry.dispose();
     for (const mat of [m.material ?? []].flat()) {

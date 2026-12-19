@@ -26,13 +26,16 @@ export const parseQuality = (s: string | null): Quality => s !== null && /^\d$/.
 export type QualityProbe = { from: number; med: number } | null;
 /** Auto-quality verdict for one window of frames (`med` = median frame time in s, so page-turn hitches don't count).
  *  Steps down while < ~45 fps, then keeps the step only if it made frames ≥ 15 % faster; otherwise goes back and `stop`s
- *  (fewer pixels didn't help: Energy Saver's 30 fps cap or a CPU-bound frame, so stay sharp). Skips levels that render the same pixels at this `dpr`. */
-export function judgeQuality(q: number, med: number, probe: QualityProbe, dpr: number): { q: number; probe: QualityProbe; stop?: true } {
+ *  (fewer pixels didn't help: Energy Saver's 30 fps cap or a CPU-bound frame, so stay sharp). Skips levels that change neither
+ *  pixels nor shadow size at this `dpr` / `maxShadow`, and never goes below AUTO_MIN_DPR (or the screen's own DPR): under that, page text blurs. */
+export const AUTO_MIN_DPR = 1.5;
+export function judgeQuality(q: number, med: number, probe: QualityProbe, dpr: number, maxShadow = 4096): { q: number; probe: QualityProbe; stop?: true } {
   if (probe) return med > probe.med * .85 ? { q: probe.from, probe: null, stop: true } : { q, probe: null };
-  if (med <= 1 / 45 || q >= QUALITY_LEVELS.length - 1) return { q, probe: null };
-  const pr = (i: number) => Math.min(dpr, QUALITY_LEVELS[i]!.dpr); let to = q + 1;
-  while (to < QUALITY_LEVELS.length - 1 && pr(to) >= pr(q)) to++;
-  return { q: to, probe: { from: q, med } };
+  if (med <= 1 / 45) return { q, probe: null };
+  const pr = (i: number) => Math.min(dpr, QUALITY_LEVELS[i]!.dpr), sh = (i: number) => Math.min(maxShadow, QUALITY_LEVELS[i]!.shadow);
+  let to = q + 1;
+  while (to < QUALITY_LEVELS.length && pr(to) >= pr(q) && sh(to) >= sh(q)) to++;
+  return to < QUALITY_LEVELS.length && pr(to) >= Math.min(dpr, AUTO_MIN_DPR) ? { q: to, probe: { from: q, med } } : { q, probe: null };
 }
 /** The website's own brand (nav logo, tab title). Fixed in code: doc.site.brand is ignored so no edit, import,
  *  template or theme switch can change it. */

@@ -1,9 +1,10 @@
 // 🌐 Website & chủ đề tab panels (legacy renderLeft 'site' / rSite): themes, cover colours, data; hero, CTA and chat.
 import { CHAT_PLACEHOLDER, type ChatIcon } from '@bs/shared';
 import { Fragment, useEffect, useState } from 'react';
-import { loadTheme, THEMES } from '../../themes';
+import { THEMES } from '../../themes';
 import { api } from '../../store/api';
 import { CloudDocStore } from '../../store/CloudDocStore';
+import { switchTheme } from '../auth';
 import { errText } from '../Letters';
 import { CHAT_ICON_LABELS, ICONS } from '../ChatWidget';
 import { useDoc, useEngine } from '../engineContext';
@@ -17,13 +18,13 @@ export function SiteToolbox() {
   return (
     <aside className="panel left" id="left">
       <div className="sec"><h3>Chủ đề · bối cảnh</h3>
-        {Object.values(THEMES).map(x => <Fragment key={x.key}><div className={'theme-card' + (x.key === d.theme ? ' on' : '') + (x.comingSoon ? ' soon' : '')} {...clickable(() => void loadTheme(x.key).then(() => ctl.setTheme(x.key), () => engine.toast('Không tải được chủ đề, thử lại nhé')))}>
+        {Object.values(THEMES).map(x => <Fragment key={x.key}><div className={'theme-card' + (x.key === d.theme ? ' on' : '') + (x.comingSoon ? ' soon' : '')} {...clickable(() => x.comingSoon ? engine.toast(`Chủ đề “${x.name}” đang được vẽ — sắp có! 🎨`) : x.key !== d.theme && void switchTheme(engine, x.key).catch(() => engine.toast('Không tải được chủ đề, thử lại nhé')))}>
           <div className="pv">{x.preview.map(c => <i key={c} style={{ background: c }} />)}</div>
           <div><b>{x.name}</b><small>{x.tagline}</small></div>
           <span className="tag">{x.key === d.theme ? 'Đang dùng' : x.comingSoon ? 'Sắp có' : 'Chọn'}</span>
         </div>
         {x.key === d.theme && variants && <SelectField label="Phiên bản" seg opts={variants.map(v => [v.key, v.label] as const)} b={variant} />}</Fragment>)}
-        <p className="note">Mỗi chủ đề mang theo sàn/nền 3D, ánh sáng, bộ đồ chơi, nền trang, tranh động và hình dán riêng — nội dung trang của bạn được giữ nguyên.</p>
+        <p className="note">Mỗi chủ đề mang theo sàn/nền 3D, ánh sáng, bộ đồ chơi, nền trang, tranh động và hình dán riêng — sách của chủ đề cũ được tự lưu, quay lại chủ đề đó sẽ mở lại đúng sách ấy.</p>
       </div>
       <div className="sec"><h3>Bìa sách 3D</h3>
         <ColorField label="Vải bìa" b={bind(d.book, 'cloth', onBook)} sw={sw} />

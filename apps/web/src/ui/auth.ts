@@ -1,6 +1,8 @@
 // Who is signed in and which DocStore the engine uses: guest = IndexedDbDocStore, user = CloudDocStore(bookId).
 import { mapTracks, parseDoc, type DocStore, type LikeState, type TrackRef } from '@bs/shared';
 import { create } from 'zustand';
+import type { Engine } from '../core/engine';
+import { loadFonts } from '../core/render';
 import { loadTheme } from '../themes';
 import { ApiError, api } from '../store/api';
 import { cloudAudio, forgetLocal, localAudio, moveLocalToCloud } from '../store/audioLibrary';
@@ -111,6 +113,24 @@ export async function createBook(themeKey: string) {
   return (await api<{ id: string }>('/api/books', { method: 'POST', body: { doc: parseDoc(th.defaultDoc(th)) } })).id;
 }
 
+/** Changing theme = changing book. The one being left is kept (guest: a draft per theme; account: it stays on the shelf);
+ *  the new theme brings back its own book, or starts one from a random template of that theme. */
+export async function switchTheme(engine: Engine, key: string) {
+  const fresh = async () => { const t = (await import('../core/bookTemplates')).randomTemplate(key); return parseDoc(t.build(await loadTheme(key), {})); };
+  const { user, store } = useAccount.getState();
+  if (user) {
+    await engine.saveNow();
+    const b = (await api<BookMeta[]>('/api/books')).find(b => b.themeKey === key); // newest first
+    openBook(b?.id ?? (await api<{ id: string }>('/api/books', { method: 'POST', body: { doc: await fresh() } })).id);
+    return;
+  }
+  if (!(store instanceof IndexedDbDocStore)) return;
+  await store.saveDraft(engine.doc);
+  const doc = await store.draft(key) ?? await fresh();
+  await loadFonts(doc, await loadTheme(key));
+  engine.applyDoc(doc); engine.commit(); engine.saveSoon();
+}
+
 /** Guest book → account (POST /api/import); the local copy is cleared only once the server has it. The guest's songs
  *  go up first if wanted ('local:' → 'audio:', rights unconfirmed); their blobs are removed only after the import. */
 export async function uploadGuest() {
@@ -119,17 +139,19 @@ export async function uploadGuest() {
     throw e instanceof ApiError && e.code === 'image_quota'
       ? new ApiError(e.status, e.code, `Tài khoản của bạn đã hết dung lượng để đưa sách lên. ${e.message} Sách vẫn được giữ trên máy này.`) : e;
   };
-  let doc = await guestForImport().catch(full);
-  if (!doc) return;
+  let docs = await guestForImport().catch(full);
+  if (!docs.length) return;
   const n = (await localAudio.list().catch(() => ({ count: 0 }))).count, v = (await localAudio.voices().catch(() => ({ used: { count: 0 } }))).used.count;
   const what = [n ? `${n} bài nhạc` : '', v ? `${v} lời nhắn` : ''].filter(Boolean).join(' và ');
   const moved = what && await ask(`Đưa cả ${what} lên tài khoản?`, 'Đưa lên') ? await moveLocalToCloud() : new Map<TrackRef, TrackRef>();
-  if (moved.size) doc = mapTracks(doc, r => moved.get(r) ?? r);
-  const { id } = await api<{ id: string }>('/api/import', { method: 'POST', body: { doc } }).catch(full);
+  if (moved.size) docs = docs.map(d => mapTracks(d, r => moved.get(r) ?? r));
+  // shortcut: a failure after the first import leaves the guest copy, so a retry re-imports the earlier ones; fine while uploads are rare
+  const ids: string[] = [];
+  for (const doc of docs) ids.push((await api<{ id: string }>('/api/import', { method: 'POST', body: { doc } }).catch(full)).id);
   await clearGuest(); await forgetLocal([...moved.keys()]).catch(() => undefined);
   if (moved.size) void cloudAudio.list().catch(() => undefined);
   useAccount.setState({ hasGuest: false });
-  openBook(id);
+  openBook(ids[0]!);
 }
 export function dismissGuestOffer() { localStorage.setItem(ASKED(me()), '1'); useAccount.setState({ guestOffer: false }); }
 

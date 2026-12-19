@@ -9,7 +9,7 @@ import { basename, extname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export interface Credit { file: string; title: string; artist: string; license: string; sourceUrl: string }
-const THEMES = ['playroom', 'sea', 'nature', 'wedding', 'love', 'winter'];
+const THEMES = ['playroom', 'sea', 'nature', 'wedding', 'love', 'winter', 'tet'];
 const AUDIO = /\.(mp3|wav|flac|ogg|oga|m4a|aac|opus)$/i;
 
 /** Rows of the markdown table `| file | title | artist | license | source |` (header and separator skipped). */

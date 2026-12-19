@@ -35,12 +35,23 @@ const status = (e: unknown) => (e as { $metadata?: { httpStatusCode?: number } }
 
 export function s3Storage(c: S3Config): BucketStorage {
   const client = s3Client(c), Bucket = c.S3_BUCKET;
+  const signed = new Map<string, Promise<{ url: string; expiresAt: Date }>>();
+  let signedHour = -1;
   return {
     presignPut: (Key, o) => getSignedUrl(client, new PutObjectCommand({ Bucket, Key, ContentType: o.type, ContentLength: o.bytes, CacheControl: AUDIO_CACHE }),
       { expiresIn: 600, signableHeaders: new Set(['content-type', 'content-length', 'cache-control']) }),
-    async presignGet(Key, now = Date.now()) {
-      const signingDate = new Date(now - (now % HOUR));
-      return { url: await getSignedUrl(client, new GetObjectCommand({ Bucket, Key }), { expiresIn: 7200, signingDate }), expiresAt: new Date(+signingDate + 2 * HOUR) };
+    presignGet(Key, now = Date.now()) {
+      const hour = now - (now % HOUR);
+      if (hour !== signedHour) { signed.clear(); signedHour = hour; }
+      else if (signed.size > 10_000) signed.clear();
+      let p = signed.get(Key);
+      if (!p) {
+        const signingDate = new Date(hour), expiresAt = new Date(hour + 2 * HOUR);
+        p = getSignedUrl(client, new GetObjectCommand({ Bucket, Key }), { expiresIn: 7200, signingDate })
+          .then(url => ({ url, expiresAt }), e => { signed.delete(Key); throw e; });
+        signed.set(Key, p);
+      }
+      return p;
     },
     async head(Key) {
       try { const r = await client.send(new HeadObjectCommand({ Bucket, Key })); return { bytes: r.ContentLength ?? 0, type: r.ContentType ?? '' }; }

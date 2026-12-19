@@ -38,4 +38,4 @@ const xuanve = () => genTrack({ reverb: .45, step: 60 / 72 / 2,
     if (s === 0 && bar % 2 === 0 && v.take(t, 1.2)) pluck(ctx, out, t + .01, mtof(SCALE[deg]! - 12), 1.2, .045); // a low octave answer
   } });
 
-export const music = themeMusic('tet', { xuanve }, MUSIC_MANIFEST.tet, 'thin'); // no CC0 Tết files yet: gen only
+export const music = themeMusic('tet', { xuanve }, MUSIC_MANIFEST.tet, 'thin');

@@ -55,5 +55,6 @@ it('randomTemplate: every theme with templates can come up, and the template bel
   const keys = [...new Set(BOOK_TEMPLATES.map(t => t.themeKey))], seen = new Set<string>();
   for (let i = 0; i < 200; i++) { const t = randomTemplate(); expect(BOOK_TEMPLATES).toContain(t); seen.add(t.themeKey); }
   expect([...seen].sort()).toEqual([...keys].sort());
-  expect(randomTemplate(() => 0.999).themeKey).toBe(keys.at(-1));
+  expect(randomTemplate(undefined, () => 0.999).themeKey).toBe(keys.at(-1));
+  for (const k of keys) expect(randomTemplate(k).themeKey).toBe(k);
 });

@@ -4,12 +4,12 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   CAMERA_FAR, CAMERA_FOV, CAMERA_NEAR, CAMERA_UP, CH, COVER_H, CW, PH, PW, QUALITY_LEVELS, PX, parseQuality, type Quality, PY, TONE_MAPPING_EXPOSURE, judgeQuality, type QualityProbe,
-  History, clamp, defaultMusic, hasTokens, hitTest, parseDoc, slideshowSettings, spreadSeconds, swapThemeMusic, videoTarget, voiceTarget, zoomTarget, type Doc, type DocSnapshot, type DocStore, type MusicSettings, type Page, type Surface, type VoiceElement,
+  History, clamp, defaultMusic, hasTokens, hitTest, parseDoc, slideshowSettings, spreadSeconds, videoTarget, voiceTarget, zoomTarget, type Doc, type DocSnapshot, type DocStore, type MusicSettings, type Page, type Surface, type VoiceElement,
 } from '@bs/shared';
 import { Book, type PickResult, type Turn } from './book';
 import { ToyManager } from './toys';
 import { AudioManager, type AudioState } from './audio/AudioManager';
-import { clearImages, fontsReady, isAnimated, onImageLoaded, tocLayout } from './render';
+import { clearImages, fontsReady, hasFont, isAnimated, loadFonts, onImageLoaded, tocLayout, usedFonts } from './render';
 import { VideoPlayer } from './video/player';
 import { ANIM_LOOP_S, Slideshow, cameraMotion, drift, type SlideState } from './slideshow';
 import { getTheme, loadTheme } from '../themes';
@@ -81,10 +81,13 @@ export class Engine {
   private siteBack = 0; private siteRev = 0;
   private q = 0; // QUALITY_LEVELS index, raised by the loop on slow GPUs (phones, integrated graphics) unless the visitor picked one
   private autoQ = true; private shadowTick = 0; private motes = true; private qProbe: QualityProbe = null; private qStop = false;
+  private maxShadow = matchMedia('(pointer: coarse)').matches ? 2048 : 4096; // a 4096² map (64 MB) re-rendered on every page-turn frame is too much for phones
+  private needRender = true; private stagesDirty = true; private wasTurning = false;
+  private projScreen = new THREE.Matrix4(); private frustum = new THREE.Frustum();
   private stages = new Map<string, { el: HTMLElement; surf: HTMLElement }>();
 
   constructor(readonly canvas: HTMLCanvasElement, readonly store: DocStore) {
-    const renderer = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    const renderer = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: devicePixelRatio < 1.5 }); // MSAA on a hi-DPI screen costs a lot (phones, integrated GPUs) for edges already fine; shortcut: a manual 'Mượt' there gets jaggies, recreate the renderer if that matters
     renderer.setSize(innerWidth, innerHeight);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false; // re-rendered only when something moves (see the loop)
@@ -119,7 +122,8 @@ export class Engine {
     this.scene.environment = rt.texture; return rt;
   }
   // three re-uploads canvas/image textures after a restore, but render-target contents (the PMREM env map) are gone; the old target's GL objects died with the context
-  private onRestored = () => { this.envRT = this.bakeEnv(); this.renderer.shadowMap.needsUpdate = true; };
+  private onRestored = () => { this.envRT = this.bakeEnv(); this.renderer.shadowMap.needsUpdate = true; this.needRender = true; };
+  private onVis = () => { if (!document.hidden) this.needRender = true; };
 
   /** Load (or default) doc → fonts → build → first frame. Resolves after the first frame is rendered. */
   async boot(): Promise<void> {
@@ -129,17 +133,19 @@ export class Engine {
       this.readOnly = true;
     }
     if (!doc) { const t = (await import('./bookTemplates')).randomTemplate(); doc = parseDoc(t.build(await loadTheme(t.themeKey), {})); }
-    const [theme] = await Promise.all([loadTheme(doc.theme), fontsReady()]); // themes other than playroom are lazy chunks
+    const [theme] = await Promise.all([loadTheme(doc.theme), fontsReady(), loadFonts(doc)]); // themes other than playroom are lazy chunks
+    await loadFonts(doc, theme); // mailbox / 3D-scene fonts (e.g. Tết porch plaque & couplets) before building the room
     if (this.disposed) return;
     this.doc = doc;
     this.switchTheme(theme);
     this.applyScene();
     void this.music; // older docs: fill the theme's music defaults before the undo baseline
     this.history.reset(this.doc);
-    this.on('spread', () => this.audio.sync()); this.on('docVersion', () => this.audio.sync());
+    this.on('spread', () => this.audio.sync()); this.on('docVersion', this.syncDoc);
 
     onImageLoaded(this.repaintImage);
     document.fonts.addEventListener('loadingdone', this.repaintAll);
+    document.addEventListener('visibilitychange', this.onVis);
     const c = this.canvas;
     c.addEventListener('pointerdown', this.onDown); c.addEventListener('pointermove', this.onMove);
     c.addEventListener('pointerleave', this.onLeave); c.addEventListener('pointerup', this.onUp); c.addEventListener('wheel', this.onWheel, { passive: false });
@@ -153,6 +159,9 @@ export class Engine {
     this.emit('quality', { level: this.q, auto: this.autoQ });
     if (this.readOnly) this.emit('saveStatus', 'error');
     this.armMidnight();
+    // build the scene's shader programs in parallel (KHR_parallel_shader_compile) instead of stalling the main thread inside the first render
+    await this.renderer.compileAsync(this.scene, this.camera).catch(() => {});
+    if (this.disposed) return;
     return new Promise(res => this.startLoop(res));
   }
 
@@ -168,6 +177,7 @@ export class Engine {
     removeEventListener('keydown', this.onKey); removeEventListener('resize', this.onResize);
     removeEventListener('dragover', this.onWinDragOver); removeEventListener('drop', this.onWinDrop);
     document.fonts.removeEventListener('loadingdone', this.repaintAll);
+    document.removeEventListener('visibilitychange', this.onVis);
     onImageLoaded(() => {}); clearImages(); // decoded images of this book would otherwise outlive it (next book, next store)
     this.video.dispose(); this.audio.dispose(); this.book.dispose(); this.toys.dispose(); this.env?.dispose(); this.env = null;
     // StrictMode/HMR reuse this canvas's GL context: leftover UNPACK_FLIP_Y makes the next renderer's empty 3D textures fail (texImage3D INVALID_OPERATION)
@@ -210,6 +220,17 @@ export class Engine {
   markDirty(id?: string | null) { if (id) this.book.markDirty(id); else this.book.markAll(); }
   private panels = panelVars();
   private repaintAll = () => { this.book.markAll(); };
+  private syncDoc = () => {
+    this.audio.sync();
+    const th = this.theme, m = th.ui.mailbox, needScene = !!m && (!hasFont(m.nameFont) || !hasFont(m.bodyFont));
+    const needPage = [...usedFonts(this.doc)].some(k => !hasFont(k as Parameters<typeof hasFont>[0]));
+    if (!needScene && !needPage) return;
+    void loadFonts(this.doc, th).then(() => {
+      if (this.disposed) return;
+      if (needScene && this.theme === th && (hasFont(m!.nameFont) || hasFont(m!.bodyFont))) this.rebuildEnv();
+      if (needPage) this.book.markAll();
+    });
+  };
   /** Only the surfaces showing this image: a 40-image book would otherwise repaint + re-upload every page 40 times while loading. */
   private repaintImage = (src: string) => {
     const uses = (s: Surface) => (s.bg.type === 'image' && s.bg.src === src) || s.elements.some(e => (e.type === 'image' && e.src === src) || (e.type === 'video' && e.poster === src));
@@ -225,32 +246,22 @@ export class Engine {
       this.armMidnight();
     }, next.getTime() - now.getTime() + 500);
   }
-  rebuildBook() { this.book.build(this.doc, this.theme); this.emit('spread', this.book.spread); }
-  applyScene() { const s = this.doc.scene; this.env?.setVariant?.(s.variant); this.env?.setSun(s.sunAzimuth, s.sunElevation, s.sunIntensity); this.renderer.shadowMap.needsUpdate = true; }
+  rebuildBook() { this.book.build(this.doc, this.theme); this.stagesDirty = true; this.needRender = true; this.emit('spread', this.book.spread); }
+  applyScene() { const s = this.doc.scene; this.env?.setVariant?.(s.variant); this.env?.setSun(s.sunAzimuth, s.sunElevation, s.sunIntensity); this.renderer.shadowMap.needsUpdate = true; this.needRender = true; }
   applySite() { this.emit('site', ++this.siteRev); }
   // swap in a whole document (undo / import / reset); uploaded assets stay with the store
   applyDoc(d: DocSnapshot) {
     this.doc = { ...d, version: this.doc.version + 1, assets: this.doc.assets };
     if (d.theme !== this.theme.key) this.switchTheme(getTheme(d.theme));
     else { this.book.build(this.doc, this.theme); this.toys.build(this.doc.toys, this.theme); }
-    this.applyScene();
+    this.stagesDirty = true; this.applyScene();
     this.emit('docVersion', this.doc.version); this.emit('spread', this.book.spread);
-  }
-  // pages stay; the room's toys and the book cloth/spine take the new theme's defaults (old toy types don't exist there)
-  setTheme(key: string) {
-    const th = getTheme(key), d = th.defaultDoc(th), { site, chat } = this.doc;
-    this.doc.theme = th.key; this.doc.toys = d.toys; this.doc.book = d.book; this.doc.scene.variant = d.scene.variant; // variant keys belong to one theme
-    // the hero headline and chat copy follow the theme; pages, brand, links and chat settings are kept
-    site.title = d.site.title; site.accent = d.site.accent;
-    Object.assign(chat, { title: d.chat.title, greeting: d.chat.greeting, replies: [...d.chat.replies], autoReply: d.chat.autoReply });
-    swapThemeMusic(this.music, this.doc.pages, { key: this.theme.key, gen: Object.keys(this.theme.music.gen) }, th.music.defaultPlaylist);
-    this.switchTheme(th); this.applyScene(); this.applySite();
   }
   /** doc.music, filled with the theme's defaults when the doc predates it. */
   get music(): MusicSettings { return this.doc.music ??= defaultMusic(this.theme.music.defaultPlaylist, this.theme.music.pageTurnStyle); }
   private spreadPages(): [Page | undefined, Page | undefined] { const s = this.book.spread, p = this.doc.pages; return s ? [p[2 * s - 3], p[2 * s - 2]] : [undefined, undefined]; }
   private switchTheme(th: Theme) {
-    this.theme = th; this.zoom = 1;
+    this.theme = th; this.zoom = 1; this.stagesDirty = true; this.needRender = true;
     this.env?.dispose(); this.env = th.buildEnvironment(this.scene, this.renderer, QUALITY_LEVELS[this.q]!); this.applyShadows();
     const ui = th.ui, r = document.documentElement.style;
     r.setProperty('--accent', ui.accent); r.setProperty('--accent-ink', ui.accentInk); r.setProperty('--glass', ui.glass); r.setProperty('--ink', ui.ink);
@@ -281,19 +292,23 @@ export class Engine {
     if (v && this.voiceSurf?.[0] !== v.id) { const s = [this.doc.cover, ...this.doc.pages].find(x => x.elements.some(e => e.id === v.id)); this.voiceSurf = [v.id, s === this.doc.cover ? 'cover' : s?.id ?? '']; }
     this.book.setVoice(v && this.voiceSurf ? { id: v.id, p: v.p, surf: this.voiceSurf[1] } : null);
   }
-  setPaused(v: boolean) { this.paused = v; }
+  setPaused(v: boolean) {
+    if (this.paused === v) return;
+    this.paused = v;
+    if (v) this.video.sync(); else this.needRender = true;
+  }
   // legacy Editor.enter() / exit()
   setMode(m: Mode) {
     if (m === this.mode) return;
     this.slides.stop(); this.closeLightbox(); this.setLift(null); this.setCropping(null); this.audio.stopVoice();
-    const b = this.book; this.mode = m; this.audio.setPreview(null);
+    const b = this.book; this.mode = m; this.audio.setPreview(null); this.stagesDirty = true;
     b.opts.hint = m === 'view'; b.hovered = null; b.playAll = false; b.markAll();
     if (m === 'edit') { this.panels = panelVars(); this.emit('chat', false); this.emit('mode', m); this.setTab(this.tab); return; }
     this.toys.showRing(null); this.siteBack = 0; this.setSelection(this.sel.surf, null);
     this.emit('mode', m); this.toast('Chế độ xem — bấm “✎ Chỉnh sửa sách” để sửa tiếp');
   }
   setTab(t: Tab) {
-    this.tab = t; this.toys.showRing(t === 'scene' ? this.toySel : null);
+    this.tab = t; this.stagesDirty = true; this.toys.showRing(t === 'scene' ? this.toySel : null);
     if (t !== 'page') { this.setSelection(this.sel.surf, null); this.book.playAll = false; }
     // the website tab previews the landing view (closed book + hero); come back to the same page afterwards
     const closed = t === 'site' || t === 'sound';
@@ -320,13 +335,20 @@ export class Engine {
     try { localStorage.setItem(QUALITY_KEY, String(v)); } catch { /* storage off: this session only */ }
   }
   private applyQuality(level: number, auto: boolean) {
-    this.autoQ = auto; this.q = level;
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY_LEVELS[this.q]!.dpr)); this.applyShadows();
+    const was = QUALITY_LEVELS[this.q]!, now = QUALITY_LEVELS[level]!;
+    this.autoQ = auto; this.q = level; this.needRender = true;
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, now.dpr)); this.applyShadows();
+    if (this.env && (was.tex !== now.tex || was.fx !== now.fx)) this.rebuildEnv(); // floor texture size + mote count are baked in at build time
     this.emit('quality', { level: this.q, auto: this.autoQ });
+  }
+  /** Rebuild the current theme's room (fonts arrived / quality tier changed). */
+  private rebuildEnv() {
+    this.env?.dispose(); this.env = this.theme.buildEnvironment(this.scene, this.renderer, QUALITY_LEVELS[this.q]!);
+    this.applyShadows(); this.applyScene(); this.toys.build(this.doc.toys, this.theme);
   }
   /** Shadow map size of the current tier on every shadow-casting light; a resized map is freed so three reallocates it. */
   private applyShadows() {
-    const n = QUALITY_LEVELS[this.q]!.shadow;
+    const n = Math.min(QUALITY_LEVELS[this.q]!.shadow, this.maxShadow);
     this.scene.traverse(o => { if (o instanceof THREE.Light && o.castShadow && o.shadow && o.shadow.mapSize.x !== n) { o.shadow.mapSize.set(n, n); o.shadow.map?.dispose(); o.shadow.map = null; } });
     this.renderer.shadowMap.needsUpdate = true;
   }
@@ -351,12 +373,14 @@ export class Engine {
   /* ---------- editor stages: one overlay div per visible surface, glued to the 3D page every frame ---------- */
   registerStage(id: string, el: HTMLElement) {
     const st = { el, surf: el.querySelector<HTMLElement>('.surf')! };
-    this.stages.set(id, st); this.placeStages();
+    this.stages.set(id, st); this.stagesDirty = true; this.placeStages();
     return () => { if (this.stages.get(id) === st) this.stages.delete(id); };
   }
   private placeStages() {
     if (!this.stages.size) return;
+    this.stagesDirty = false;
     const vis = this.book.visibleSurfaces(), turning = this.book.isTurning();
+    this.wasTurning = turning;
     for (const [id, { el, surf }] of this.stages) {
       const side = vis.find(v => v.id === id)?.side; if (!side) continue;
       const pts = this.book.corners(side).map(p => p.project(this.camera));
@@ -425,7 +449,11 @@ export class Engine {
     if (editing) { const { L, R } = this.panels; const sh = (R - L) / innerWidth * 2 * tanX * tPos.distanceTo(tLook) * .5; tLook.x += sh; tPos.x += sh; }
     else if (!this.slides.state.on) { tPos.x += this.mouse.x * .12; tPos.z += this.mouse.y * .08; } // no parallax while the show frames the book
   }
-  snapCamera() { this.cameraTarget(); this.camPos.copy(this.tPos); this.camLook.copy(this.tLook); }
+  snapCamera() {
+    this.cameraTarget(); this.camPos.copy(this.tPos); this.camLook.copy(this.tLook);
+    this.camera.position.copy(this.camPos); this.camera.lookAt(this.camLook); this.camera.updateMatrixWorld();
+    this.stagesDirty = true; this.needRender = true;
+  }
 
   /* ---------- picking (view mode) ---------- */
   setNdc(e: { clientX: number; clientY: number }) { this.ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); this.ray.setFromCamera(this.ndc, this.camera); return this.ray; }
@@ -529,6 +557,7 @@ export class Engine {
     this.camera.aspect = innerWidth / innerHeight; this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY_LEVELS[this.q]!.dpr)); // browser zoom / another monitor changes DPR and fires resize
     this.renderer.setSize(innerWidth, innerHeight);
+    this.stagesDirty = true; this.needRender = true;
   };
 
   /* ---------- loop ---------- */
@@ -536,12 +565,15 @@ export class Engine {
     const clock = new THREE.Clock(), t0 = performance.now(), fr: number[] = []; let elapsed = 0, first = true;
     this.renderer.setAnimationLoop(() => {
       const raw = clock.getDelta(), dt = Math.min(raw, .05), { book, camera } = this;
-      // skip the first 3 s (shader compile / texture uploads) and tab-switch gaps; judge every 120 frames
-      if (raw < .25 && performance.now() - t0 > 3000) fr.push(raw);
+      const sleep = document.hidden || (this.paused && !this.needRender && !book.dirty.size);
+      if (sleep && !first) { this.video.sync(); return; }
+      this.needRender = false;
+      // skip the first 3 s (shader compile / texture uploads), paused frames and tab-switch gaps; judge every 120 frames
+      if (!this.paused && raw < .25 && performance.now() - t0 > 3000) fr.push(raw);
       if (fr.length === 120) {
         const med = fr.sort((a, b) => a - b)[60]!, was = this.qProbe; fr.length = 0;
         if (this.autoQ && !this.qStop) {
-          const r = judgeQuality(this.q, med, was, devicePixelRatio); this.qProbe = r.probe; this.qStop = !!r.stop;
+          const r = judgeQuality(this.q, med, was, devicePixelRatio, this.maxShadow); this.qProbe = r.probe; this.qStop = !!r.stop;
           if (was?.from === 0 && !r.stop) this.toast('Máy hơi yếu nên hình đã được giảm độ nét để mượt hơn — bấm để chọn chất lượng ⚙', this.mode === 'view' ? 'quality' : undefined);
           if (r.q !== this.q) this.applyQuality(r.q, true);
         }
@@ -549,13 +581,20 @@ export class Engine {
       if (!this.paused) elapsed += dt;
       const moved = book.update(dt, this.mode === 'edit' && this.tab === 'page');
       this.cameraTarget();
-      const k = 1 - Math.exp(-dt * (this.mode === 'edit' ? 4.5 : 2.4));
-      this.camPos.lerp(this.tPos, k); this.camLook.lerp(this.tLook, k);
-      camera.position.copy(this.camPos); camera.lookAt(this.camLook); camera.updateMatrixWorld();
-      if (this.mode === 'edit' && this.tab === 'page') this.placeStages();
+      const camMoved = first || this.camPos.distanceToSquared(this.tPos) > 1e-8 || this.camLook.distanceToSquared(this.tLook) > 1e-8;
+      if (camMoved) {
+        const k = 1 - Math.exp(-dt * (this.mode === 'edit' ? 4.5 : 2.4));
+        this.camPos.lerp(this.tPos, k); this.camLook.lerp(this.tLook, k);
+        if (!first && this.camPos.distanceToSquared(this.tPos) <= 1e-8 && this.camLook.distanceToSquared(this.tLook) <= 1e-8) {
+          this.camPos.copy(this.tPos); this.camLook.copy(this.tLook);
+        }
+        camera.position.copy(this.camPos); camera.lookAt(this.camLook); camera.updateMatrixWorld();
+      }
+      if (this.mode === 'edit' && this.tab === 'page' && (moved || camMoved || this.stagesDirty || book.isTurning() !== this.wasTurning)) this.placeStages();
       this.voiceFrame(); this.video.sync(); book.tick(dt, this.paused);
       const toys = this.toys.update(dt, this.paused, this.audio.isPlaying), motes = this.doc.scene.motes !== false;
-      this.env?.update(dt, elapsed, this.paused, motes);
+      this.frustum.setFromProjectionMatrix(this.projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      this.env?.update(dt, elapsed, this.paused, motes, this.frustum);
       // shortcut: steady animation (spinners, ticks, gulls) re-renders shadows every 3rd frame only; make it every frame if the lag shows
       if (motes !== this.motes) { this.motes = motes; this.renderer.shadowMap.needsUpdate = true; } // gulls appear / vanish
       if (moved || toys === 'now' || ((toys === 'anim' || (this.env?.shadowsMove && motes && !this.paused)) && ++this.shadowTick % 3 === 0)) this.renderer.shadowMap.needsUpdate = true;

@@ -9,7 +9,6 @@ import type { Engine, Tab, UploadJob } from '../engine';
 import { fmtBytes, ImageError, normalizeImage } from '../images/normalize';
 import { ApiError } from '../../store/api';
 import { downloadJSON } from '../../store/IndexedDbDocStore';
-import { THEMES } from '../../themes';
 import { ask } from '../../ui/ask';
 import { useUi } from '../../ui/store';
 import { ELEMENT_TYPES, newElement, newPage, type ElementKind, type ElementOverrides } from '../templates';
@@ -406,12 +405,6 @@ export class EditorController {
   }
 
   /* ================= website & theme tab ================= */
-  setTheme(key: string) {
-    const a = this.engine, th = THEMES[key]; if (!th) return;
-    if (th.comingSoon) { a.toast(`Chủ đề “${th.name}” đang được vẽ — sắp có! 🎨`); return; }
-    if (th.key === a.doc.theme) return;
-    a.setTheme(th.key); a.commit();
-  }
   chatIcon() { this.pickImages(ups => { const c = this.engine.doc.chat; if (!ups[0]) return; c.icon = 'image'; c.iconImage = ups[0].ref; this.engine.commit(); }, false); }
   exportJSON() { void exportJSON(this.engine); }
   importJSON() {

@@ -196,6 +196,12 @@ export function letterRoutes(app: App) {
     if (!b) throw notFound();
     return b;
   };
+  /** Same check without books.doc (up to 2 MB of JSONB) for routes that only need the id. */
+  const ownedId = async (userId: string, id: string) => {
+    const [b] = await db.select({ id: books.id }).from(books).where(owned(userId, id));
+    if (!b) throw notFound();
+    return b.id;
+  };
   const FILTERS = { all: undefined, unread: isNull(m.readAt), pending: eq(m.visibility, 'pending'), public: eq(m.visibility, 'public') };
 
   app.get('/api/books/:id/messages', {
@@ -212,11 +218,11 @@ export function letterRoutes(app: App) {
   });
 
   const markRead = (ids?: number[]) => async (req: { user: { id: string } | null; params: { id: string } }) => {
-    const b = await ownedBook(req.user!.id, req.params.id);
+    const bookId = await ownedId(req.user!.id, req.params.id);
     return tx(async t => {
       const rows = await t.update(m).set({ readAt: sql`now()` })
-        .where(and(eq(m.bookId, b.id), isNull(m.readAt), ids ? inArray(m.id, ids) : undefined)).returning({ id: m.id });
-      if (rows.length) await bump(t, b.id, { unreadCount: -rows.length });
+        .where(and(eq(m.bookId, bookId), isNull(m.readAt), ids ? inArray(m.id, ids) : undefined)).returning({ id: m.id });
+      if (rows.length) await bump(t, bookId, { unreadCount: -rows.length });
       return { read: rows.length };
     });
   };

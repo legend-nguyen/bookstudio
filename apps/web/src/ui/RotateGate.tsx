@@ -1,5 +1,6 @@
 // Phones in portrait: a full-screen "turn your phone" gate (shown by CSS media query only). Tap = fullscreen + landscape lock where the browser allows it.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { holdOverlay } from './store';
 
 const rotate = async () => {
   try {
@@ -11,9 +12,18 @@ const rotate = async () => {
 
 // Messenger/Facebook/Instagram/Zalo/Line webviews are portrait-locked on iPhone and lack fullscreen/lock, so turning the phone does nothing there
 const inApp = /FBAN|FBAV|FB_IAB|Messenger|Instagram|Zalo|Line\//i.test(navigator.userAgent);
+const GATE_MQ = '(orientation: portrait) and (pointer: coarse) and (max-width: 600px)';
 
 export function RotateGate() {
   const [skip, setSkip] = useState(false);
+  useEffect(() => {
+    if (skip) return;
+    const mq = matchMedia(GATE_MQ);
+    let off: (() => void) | null = null;
+    const sync = () => { if (mq.matches && !off) off = holdOverlay(); else if (!mq.matches && off) { off(); off = null; } };
+    sync(); mq.addEventListener('change', sync);
+    return () => { mq.removeEventListener('change', sync); off?.(); };
+  }, [skip]);
   if (skip) return null;
   return (
     <div className="rotate-gate">

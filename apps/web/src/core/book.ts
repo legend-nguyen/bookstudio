@@ -198,7 +198,8 @@ export class Book {
     this.group.position.x = -CW / 2 * (1 - open) * .98; this.group.rotation.y = this.tilt * (1 - open);
     // closed: spine top sits just under the cover's top face — coplanar faces z-fight (edge flicker)
     this.spine.scale.y = lerp(this.coverP + CT - .002, this.pageTop0, open); this.spine.position.y = this.spine.scale.y / 2;
-    this.group.updateMatrixWorld(true); return moved;
+    if (moved) this.group.updateMatrixWorld(true); // unchanged otherwise (open/tilt/spine only move when `moved`)
+    return moved;
   }
 
   /* ---- geometry queries ---- */

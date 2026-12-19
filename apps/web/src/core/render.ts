@@ -26,12 +26,51 @@ export interface RenderCtx {
   voice?: { id: string; p: number } | null;
 }
 
-/** Resolves when the page fonts are loaded, or after 2.5 s at most (legacy boot). */
-const FONT_PROBES = ['800 40px "Inter Tight"', '400 20px Inter', 'italic 400 30px "Playfair Display"', '500 14px "JetBrains Mono"', '700 30px "Baloo 2"', '600 30px "Dancing Script"', '400 30px "Patrick Hand"', '400 30px "Water Brush"'];
+/** Resolves when the eager page fonts (index.html) are loaded, or after 2.5 s at most. */
+const FONT_PROBES = ['800 40px "Inter Tight"', '400 20px Inter', 'italic 400 30px "Playfair Display"', '500 14px "JetBrains Mono"', '700 30px "Baloo 2"'];
 export const fontsReady = () => Promise.race([
   Promise.all(FONT_PROBES.map(f => document.fonts.load(f, 'Aă'))),
   new Promise(r => setTimeout(r, 2500)),
 ]).catch(() => {});
+
+// Decorative page / 3D-scene fonts left out of index.html's render-blocking stylesheet: fetched once a book or theme needs them.
+const LAZY_FONTS: Partial<Record<FontKey, [query: string, probe: string]>> = {
+  script: ['Dancing+Script:wght@400;500;600;700', '600 30px "Dancing Script"'],
+  hand: ['Patrick+Hand', '400 30px "Patrick Hand"'],
+  brush: ['Water+Brush', '400 30px "Water Brush"'],
+};
+const fontSheets = new Map<FontKey, Promise<void>>(), loadedFonts = new Set<FontKey>();
+export const hasFont = (k: FontKey | undefined) => !k || !LAZY_FONTS[k] || loadedFonts.has(k);
+/** Font keys a doc draws with ('hand' for any voice element: the cassette label). */
+export function usedFonts(v: unknown, out = new Set<string>()): Set<string> {
+  if (Array.isArray(v)) v.forEach(x => usedFonts(x, out));
+  else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) {
+    if (k === 'font' && typeof x === 'string') out.add(x); else if (k === 'type' && x === 'voice') out.add('hand'); else usedFonts(x, out);
+  }
+  return out;
+}
+function ensureFont(k: FontKey): Promise<void> {
+  const spec = LAZY_FONTS[k];
+  if (!spec || typeof document === 'undefined' || !document.head) return Promise.resolve();
+  let p = fontSheets.get(k);
+  if (!p) {
+    p = new Promise<void>(res => {
+      document.head.append(Object.assign(document.createElement('link'), {
+        rel: 'stylesheet', href: `https://fonts.googleapis.com/css2?family=${spec[0]}&display=swap`,
+        onload: () => void document.fonts.load(spec[1], 'Aă').then(() => { loadedFonts.add(k); res(); }, () => res()),
+        onerror: () => { fontSheets.delete(k); res(); },
+      }));
+    });
+    fontSheets.set(k, p);
+  }
+  return p;
+}
+/** Ensures any decorative font `doc` or `theme` (mailbox, couplets, porch plaque) uses is fetched and ready (≤ 2.5 s). */
+export const loadFonts = (doc: unknown, theme?: Pick<Theme, 'ui'>) => {
+  const used = usedFonts(doc), m = theme?.ui.mailbox;
+  if (m) used.add(m.nameFont).add(m.bodyFont);
+  return Promise.race([Promise.all([...used].map(k => ensureFont(k as FontKey))), new Promise(r => setTimeout(r, 2500))]).then(() => {});
+};
 
 /* ---------- images ---------- */
 /** Frames up to this many canvas px on both sides draw the 320 px thumb. */
@@ -41,7 +80,9 @@ const cache = new Map<string, HTMLImageElement>();
 let onLoad: (src: string) => void = () => {};
 export const onImageLoaded = (f: (src: string) => void) => { onLoad = f; };
 export const clearImages = () => { cache.clear(); tocLayout.clear(); clearPhotos(); };
-const ready = (im: HTMLImageElement | undefined) => (im?.complete && im.naturalWidth ? im : null);
+// an image is drawn only once decoded off the main thread: the first drawImage of a merely loaded one decodes synchronously (jank on a page repaint)
+const settled = new WeakMap<HTMLImageElement, Promise<void>>(), decoded = new WeakSet<HTMLImageElement>();
+const ready = (im: HTMLImageElement | undefined) => (im && decoded.has(im) && im.naturalWidth ? im : null);
 export function getImage(src: string, assetUrl: RenderCtx['assetUrl'], size: ImageSize = 'full'): HTMLImageElement | null {
   if (!src || src.startsWith('art:')) return null;
   const key = size === 'thumb' ? src + '|thumb' : src;
@@ -50,14 +91,19 @@ export function getImage(src: string, assetUrl: RenderCtx['assetUrl'], size: Ima
     const real = assetUrl(src, size); if (!real) return null;
     // remote (bucket) images need CORS so the page canvas stays untainted for the WebGL texture upload
     // a failed image retries after 30 s (fresh signed URL), not on every 30 fps repaint of an animated page
-    const img = new Image(); img.crossOrigin = 'anonymous'; img.onload = () => onLoad(src); img.onerror = () => setTimeout(() => cache.delete(key), 30_000); img.src = real; cache.set(key, img); im = img;
+    const img = new Image(); img.crossOrigin = 'anonymous';
+    settled.set(img, new Promise<void>(r => {
+      img.onload = () => void img.decode().catch(() => {}).then(() => { decoded.add(img); onLoad(src); r(); }); // decode() can reject (huge image): drawImage decodes it then
+      img.onerror = () => { setTimeout(() => cache.delete(key), 30_000); r(); };
+    }));
+    img.src = real; cache.set(key, img); im = img;
   }
   // while the full image of a frame that grew past the thumb loads, the thumb stands in
   return ready(im) ?? (size === 'full' ? ready(cache.get(src + '|thumb')) : null);
 }
 
 /** Resolves once every image requested so far has loaded or failed (draw once, await, draw again). */
-export const imagesSettled = () => Promise.all([...cache.values()].filter(im => !im.complete).map(im => new Promise(r => { im.addEventListener('load', r, { once: true }); im.addEventListener('error', r, { once: true }); })));
+export const imagesSettled = () => Promise.all([...cache.values()].map(im => settled.get(im)));
 
 /* ---------- animation ---------- */
 /** Page units → element-local units (what drawEl sets up before drawing an element at rest). */

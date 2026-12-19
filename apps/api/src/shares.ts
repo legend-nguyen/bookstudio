@@ -1,7 +1,7 @@
 // Phase 9d: link sharing of a published snapshot (book_shares). Viewers only ever get published_doc, never books.doc.
 // Phase 16: optional password and expiry, checked for every /api/s/:token/* route by one preHandler; a view counter.
 import { randomBytes } from 'node:crypto';
-import { publishedDoc, videoIds, type Doc } from '@bs/shared';
+import { keepVideos, publishedDoc, videoIds, type Doc } from '@bs/shared';
 import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -16,7 +16,7 @@ import { httpError } from './errors';
 import { letterRoutes } from './letters';
 import { likeRoutes } from './likes/likes';
 import { preview, previewRoutes } from './sharePreview';
-import { storableVideos, videoUrls } from './videos';
+import { readyVideos, videoUrls } from './videos';
 import { decodeViewed, encodeUnlock, encodeViewed, hashPassword, takeView, tokenHash, unlockCookie, unlockValid, verifyPassword, VIEW_COOKIE } from './shareCookies';
 
 declare module 'fastify' {
@@ -35,10 +35,15 @@ const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|headless|ligh
  *  device-local guest songs) left out — those pages fall back to the playlist / theme music; video clips without the rights
  *  checkbox are left out with their element. `auto`: only when the share auto-updates (after a save). */
 export async function publish(t: Tx, bookId: string, doc: Doc, version: number, auto = false) {
+  if (auto) {
+    const [s] = await t.select({ on: bookShares.autoUpdate }).from(bookShares).where(eq(bookShares.bookId, bookId));
+    if (!s?.on) return;
+  }
   const pub = publishedDoc(doc), owner = sql`(select ${books.ownerId} from ${books} where ${books.id} = ${bookId})`;
-  const shared = await storableVideos(t, owner, keepTracks(pub, await readyTracks(t, owner, audioIds(pub), true, bookId), true), true);
+  const [tracks, videos] = await Promise.all([readyTracks(t, owner, audioIds(pub), true, bookId), readyVideos(t, owner, videoIds(pub), true)]);
+  const shared = keepVideos(keepTracks(pub, tracks, true), id => videos.has(id));
   return t.update(bookShares).set({ publishedDoc: shared, publishedVersion: version, publishedAt: sql`now()`, updatedAt: sql`now()` })
-    .where(and(eq(bookShares.bookId, bookId), auto ? eq(bookShares.autoUpdate, true) : undefined));
+    .where(eq(bookShares.bookId, bookId));
 }
 
 export function shareRoutes(app: App, site: { indexHtml?: string; ogDefault?: Uint8Array } = {}) {
@@ -149,16 +154,14 @@ export function shareRoutes(app: App, site: { indexHtml?: string; ogDefault?: Ui
   app.post('/api/s/:token/unlock', { config: publicLimit(30), schema: { params: TokenParams, body: z.object({ password: z.string().max(128) }) } }, async (req, reply) => {
     const { token } = req.params, s = await gate(req, reply, token);
     if (!s.hash) return reply.code(204).send();
-    const [f] = await db.select({ n: shareUnlockFails.fails }).from(shareUnlockFails).where(and(failKey(s.bookId, req.ip), sql`${shareUnlockFails.since} > ${recent}`));
-    if ((f?.n ?? 0) >= MAX_FAILS) throw httpError(429, 'too_many_attempts', 'Bạn đã nhập sai quá nhiều lần. Hãy thử lại sau 10 phút.');
-    if (!await verifyPassword(s.hash, req.body.password)) {
-      // a row older than the window starts over
-      await db.insert(shareUnlockFails).values({ bookId: s.bookId, ip: req.ip, fails: 1 }).onConflictDoUpdate({ target: [shareUnlockFails.bookId, shareUnlockFails.ip],
-        set: { fails: sql`case when ${shareUnlockFails.since} > ${recent} then ${shareUnlockFails.fails} + 1 else 1 end`, since: sql`case when ${shareUnlockFails.since} > ${recent} then ${shareUnlockFails.since} else now() end` } });
-      await db.delete(shareUnlockFails).where(sql`${shareUnlockFails.since} < now() - interval '1 day'`); // keeps the table small; wrong tries only
-      throw httpError(401, 'wrong_password', 'Mật khẩu chưa đúng.');
-    }
-    if (f) await db.delete(shareUnlockFails).where(failKey(s.bookId, req.ip));
+    // counted before the (slow) check, atomically: parallel tries each see their own number, so only 5 ever reach verifyPassword.
+    // A row older than the window starts over.
+    const [f] = await db.insert(shareUnlockFails).values({ bookId: s.bookId, ip: req.ip, fails: 1 }).onConflictDoUpdate({ target: [shareUnlockFails.bookId, shareUnlockFails.ip],
+      set: { fails: sql`case when ${shareUnlockFails.since} > ${recent} then ${shareUnlockFails.fails} + 1 else 1 end`, since: sql`case when ${shareUnlockFails.since} > ${recent} then ${shareUnlockFails.since} else now() end` } })
+      .returning({ n: shareUnlockFails.fails });
+    if (f!.n > MAX_FAILS) throw httpError(429, 'too_many_attempts', 'Bạn đã nhập sai quá nhiều lần. Hãy thử lại sau 10 phút.');
+    if (!await verifyPassword(s.hash, req.body.password)) throw httpError(401, 'wrong_password', 'Mật khẩu chưa đúng.');
+    await db.delete(shareUnlockFails).where(failKey(s.bookId, req.ip));
     reply.setCookie(unlockCookie(token), encodeUnlock({ tokenHash: tokenHash(token), passwordVersion: s.version, exp: Date.now() + UNLOCK_DAYS * DAY }, secret),
       { path: '/', httpOnly: true, sameSite: 'lax', secure: config.COOKIE_SECURE, maxAge: UNLOCK_DAYS * 86_400 });
     return reply.code(204).send();
@@ -178,21 +181,24 @@ export function shareRoutes(app: App, site: { indexHtml?: string; ogDefault?: Ui
   });
 
   previewRoutes(app, state, site);
-  const likes = likeRoutes(app, live);
+  const likes = likeRoutes(app);
   letterRoutes(app);
 
   app.get('/api/s/:token', { config: publicLimit(60), schema: { params: TokenParams } }, async (req, reply) => {
     reply.header('X-Robots-Tag', 'noindex').header('Cache-Control', 'no-store');
-    const { user, jar } = await likes.visitor(req, reply);
+    const sh = req.share!, { user, jar } = await likes.visitor(req, reply);
     const [s] = await db.select({
       doc: bookShares.publishedDoc, publishedAt: bookShares.publishedAt, ...likes.columns(user),
-      guestbookEnabled: bookShares.guestbookEnabled, publicCount: sql<number>`coalesce(${bookStats.publicCount}, 0)`.mapWith(Number),
+      publicCount: sql<number>`coalesce(${bookStats.publicCount}, 0)`.mapWith(Number),
     })
-      .from(bookShares).innerJoin(books, eq(books.id, bookShares.bookId)).leftJoin(bookStats, eq(bookStats.bookId, books.id)).where(live(req.params.token));
+      .from(bookShares).leftJoin(bookStats, eq(bookStats.bookId, bookShares.bookId)).where(eq(bookShares.bookId, sh.bookId));
     if (!s?.doc) throw notFound();
-    return { ...meta(s.doc), doc: s.doc, publishedAt: s.publishedAt, like: likes.view(user, jar, s), mailbox: { guestbookEnabled: s.guestbookEnabled, publicCount: s.publicCount },
-      assetUrls: await assetUrls(db, app.storage, s.ownerId, assetIds(s.doc)), // published_doc's images only
-      videoUrls: await videoUrls(db, app.storage, req.share!.ownerId, videoIds(s.doc), true) }; // and its clips whose rights are (still) confirmed
+    const [assets, videos] = await Promise.all([
+      assetUrls(db, app.storage, sh.ownerId, assetIds(s.doc)), // published_doc's images only
+      videoUrls(db, app.storage, sh.ownerId, videoIds(s.doc), true), // and its clips whose rights are (still) confirmed
+    ]);
+    return { ...meta(s.doc), doc: s.doc, publishedAt: s.publishedAt, like: likes.view(user, jar, { ...sh, ...s }), mailbox: { guestbookEnabled: sh.guestbook, publicCount: s.publicCount },
+      assetUrls: assets, videoUrls: videos };
   });
 
   // a song of the published copy: ready, rights confirmed (or a voice note), owned by the book's owner or a voice wish to this book; anything else is the same 404
